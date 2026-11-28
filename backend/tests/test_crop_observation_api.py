@@ -64,6 +64,32 @@ def _post(client: TestClient, token: str, crop_id: int, **overrides: object):
     )
 
 
+@pytest.mark.parametrize(
+    "observation_date", ["2026-11-27", "2024-02-29", "2099-12-31"]
+)
+def test_post_accepts_exact_calendar_dates_and_persists_supplied_day(
+    client: TestClient,
+    test_session_factory: sessionmaker[Session],
+    observation_date: str,
+) -> None:
+    token = _login(client, f"valid-date-{observation_date}@example.com")
+    crop = _crop(client, token)
+
+    response = _post(
+        client,
+        token,
+        crop["id"],
+        observation_date=observation_date,
+    )
+
+    assert response.status_code == 201
+    assert response.json()["observation_date"] == observation_date
+    with test_session_factory() as db:
+        persisted = db.get(CropObservation, response.json()["id"])
+        assert persisted is not None
+        assert persisted.observation_date == date.fromisoformat(observation_date)
+
+
 def test_post_list_and_detail_contract(
     client: TestClient,
     test_session_factory: sessionmaker[Session],
@@ -152,8 +178,19 @@ def test_owner_isolation_missing_parent_and_wrong_parent(client: TestClient) -> 
     [
         {"category": "disease"},
         {"category": "GENERAL"},
+        {"observation_date": "2026-W48-5"},
+        {"observation_date": "2025-W01-1"},
+        {"observation_date": "20261127"},
+        {"observation_date": "2026-327"},
+        {"observation_date": "2026-1-01"},
+        {"observation_date": "2026-11-7"},
         {"observation_date": "2026-02-30"},
+        {"observation_date": "2023-02-29"},
+        {"observation_date": "2026-11-27T00:00:00"},
         {"observation_date": "2026-11-27T00:00:00Z"},
+        {"observation_date": "２０２６-１１-２７"},
+        {"observation_date": "٢٠٢٦-١١-٢٧"},
+        {"observation_date": 20261127},
         {"notes": "   "},
         {"notes": "x" * 10_001},
         {"crop_cycle_id": 1},
@@ -172,7 +209,12 @@ def test_invalid_post_payloads_return_422_and_do_not_persist(
     crop = _crop(client, token)
     response = _post(client, token, crop["id"], **overrides)
     assert response.status_code == 422
-    assert all("input" not in error for error in response.json()["detail"])
+    detail = response.json()["detail"]
+    assert all("input" not in error for error in detail)
+    if "observation_date" in overrides:
+        assert str(overrides["observation_date"]) not in str(detail)
+    assert "ValueError" not in response.text
+    assert "Traceback" not in response.text
     with test_session_factory() as db:
         assert list(db.scalars(select(CropObservation))) == []
 
