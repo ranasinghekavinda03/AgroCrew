@@ -71,6 +71,7 @@ def test_create_schema_rejects_notes_over_limit_after_trimming() -> None:
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
+        ("2026-11-27", date(2026, 11, 27)),
         ("2024-02-29", date(2024, 2, 29)),
         ("2099-12-31", date(2099, 12, 31)),
         (date(2026, 11, 27), date(2026, 11, 27)),
@@ -88,11 +89,18 @@ def test_create_schema_accepts_exact_dates_and_future_dates(raw, expected: date)
 @pytest.mark.parametrize(
     "raw",
     [
+        "2026-W48-5",
+        "2025-W01-1",
+        "20261127",
+        "2026-327",
         "2023-02-29",
         "2026-02-30",
         "2026-1-01",
+        "2026-11-7",
         "2026-11-27T00:00:00",
         "2026-11-27T00:00:00Z",
+        "２０２６-１１-２７",
+        "٢٠٢٦-١١-٢٧",
         20261127,
     ],
 )
