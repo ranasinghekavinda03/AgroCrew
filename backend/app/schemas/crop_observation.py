@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime
 from typing import Literal
 
@@ -27,7 +28,9 @@ class CropObservationCreate(BaseModel):
     def accept_iso_calendar_date_only(cls, value):
         if isinstance(value, date) and not isinstance(value, datetime):
             return value
-        if not isinstance(value, str) or len(value) != 10:
+        if not isinstance(value, str) or re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value
+        ) is None:
             raise ValueError("Date must use the YYYY-MM-DD format.")
         try:
             return date.fromisoformat(value)
