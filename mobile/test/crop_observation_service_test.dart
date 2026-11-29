@@ -546,6 +546,23 @@ void main() {
       );
       expect(timeoutCalls, 1);
     });
+
+    test(
+      'unexpected non-ApiException after dispatch is normalized and ambiguous',
+      () async {
+        var calls = 0;
+        final fixture = await _fixture((_) async {
+          calls += 1;
+          throw StateError('raw transport secret');
+        });
+
+        await expectLater(
+          fixture.service.createObservation(12, _create()),
+          _ambiguousFailure(),
+        );
+        expect(calls, 1);
+      },
+    );
   });
 
   group('session generation safety', () {
