@@ -265,6 +265,338 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'uncertain POST blocks Add after failed inspection and retry unlocks safely',
+    (tester) async {
+      var gets = 0;
+      var posts = 0;
+      final fixture = await observationUiFixture((request) async {
+        if (request.method == 'POST') {
+          posts += 1;
+          return http.Response('{}', 500);
+        }
+        gets += 1;
+        if (gets == 1) {
+          return jsonHttpResponse([observationJson(1, notes: 'Verified')]);
+        }
+        if (gets == 2) return http.Response('{}', 500);
+        return jsonHttpResponse([observationJson(2, notes: 'Current data')]);
+      });
+      await _pump(tester, fixture);
+      await tester.pumpAndSettle();
+
+      await _submitObservation(tester);
+      expect(posts, 1);
+      await _returnForInspection(tester);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('authoritative refresh is required'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Unable to load observations'),
+        findsOneWidget,
+      );
+      final add = tester.widget<FloatingActionButton>(
+        find.byKey(const Key('add-observation-button')),
+      );
+      expect(add.onPressed, isNull);
+      expect(
+        find.byKey(const Key('empty-add-observation-button')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('retry-observation-inspection')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('add-observation-button')));
+      await tester.pump();
+      expect(find.byType(CropObservationsScreen), findsOneWidget);
+      expect(posts, 1);
+
+      await tester.tap(find.byKey(const Key('retry-observation-inspection')));
+      await tester.pumpAndSettle();
+      expect(find.text('Current data'), findsOneWidget);
+      expect(find.textContaining('may have been saved'), findsOneWidget);
+      expect(find.textContaining('review existing entries'), findsOneWidget);
+      expect(
+        tester
+            .widget<FloatingActionButton>(
+              find.byKey(const Key('add-observation-button')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      expect(posts, 1);
+    },
+  );
+
+  testWidgets(
+    'empty timeline keeps uncertainty visible until successful inspection',
+    (tester) async {
+      var gets = 0;
+      var posts = 0;
+      final fixture = await observationUiFixture((request) async {
+        if (request.method == 'POST') {
+          posts += 1;
+          return http.Response('{}', 500);
+        }
+        gets += 1;
+        if (gets == 1 || gets == 3) return jsonHttpResponse([]);
+        return http.Response('{}', 500);
+      });
+      await _pump(tester, fixture);
+      await tester.pumpAndSettle();
+      await _submitObservation(tester, addKey: 'empty-add-observation-button');
+      await _returnForInspection(tester);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('observation-inspection-error')),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('authoritative refresh is required'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Unable to load observations'),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<FloatingActionButton>(
+              find.byKey(const Key('add-observation-button')),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(
+        find.byKey(const Key('empty-add-observation-button')),
+        findsNothing,
+      );
+
+      await tester.tap(find.byKey(const Key('retry-observation-inspection')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('observations-empty')), findsOneWidget);
+      expect(
+        tester
+            .widget<FloatingActionButton>(
+              find.byKey(const Key('add-observation-button')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const Key('empty-add-observation-button')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      expect(posts, 1);
+    },
+  );
+
+  testWidgets('pre-mutation GET cannot satisfy uncertain inspection', (
+    tester,
+  ) async {
+    final olderGet = Completer<http.Response>();
+    final freshInspection = Completer<http.Response>();
+    var gets = 0;
+    var posts = 0;
+    final fixture = await observationUiFixture(
+      (request) {
+        if (request.method == 'POST') {
+          posts += 1;
+          return Future.value(http.Response('{}', 500));
+        }
+        gets += 1;
+        return switch (gets) {
+          1 => Future.value(
+            jsonHttpResponse([observationJson(1, notes: 'Initial')]),
+          ),
+          2 => olderGet.future,
+          3 => freshInspection.future,
+          _ => Future.value(
+            jsonHttpResponse([observationJson(4, notes: 'Inspected')]),
+          ),
+        };
+      },
+      timeout: const Duration(days: 1),
+    );
+    await _pump(tester, fixture);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('observations-refresh')));
+    await tester.pump();
+    expect(gets, 2);
+
+    await _submitObservation(tester);
+    await _returnForInspection(tester);
+    await tester.pump();
+    expect(gets, 2);
+
+    olderGet.complete(
+      jsonHttpResponse([observationJson(2, notes: 'Older refresh')]),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(gets, 3);
+    expect(
+      tester
+          .widget<FloatingActionButton>(
+            find.byKey(const Key('add-observation-button')),
+          )
+          .onPressed,
+      isNull,
+    );
+
+    freshInspection.complete(http.Response('{}', 500));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('authoritative refresh is required'),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<FloatingActionButton>(
+            find.byKey(const Key('add-observation-button')),
+          )
+          .onPressed,
+      isNull,
+    );
+
+    await tester.tap(find.byKey(const Key('retry-observation-inspection')));
+    await tester.pumpAndSettle();
+    expect(gets, 4);
+    expect(find.text('Inspected'), findsOneWidget);
+    expect(
+      tester
+          .widget<FloatingActionButton>(
+            find.byKey(const Key('add-observation-button')),
+          )
+          .onPressed,
+      isNotNull,
+    );
+    expect(posts, 1);
+  });
+
+  testWidgets('confirmed POST remains confirmed when refresh fails', (
+    tester,
+  ) async {
+    var gets = 0;
+    var posts = 0;
+    final fixture = await observationUiFixture((request) async {
+      if (request.method == 'POST') {
+        posts += 1;
+        return jsonHttpResponse(
+          observationJson(9, category: 'general', notes: 'Field note'),
+          status: 201,
+        );
+      }
+      gets += 1;
+      if (gets == 1) return jsonHttpResponse([observationJson(1)]);
+      return http.Response('{}', 500);
+    });
+    await _pump(tester, fixture);
+    await tester.pumpAndSettle();
+    await _submitObservation(tester);
+    await tester.pumpAndSettle();
+
+    expect(posts, 1);
+    expect(
+      find.textContaining(
+        'Observation saved, but the timeline could not be refreshed',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Unable to load observations'), findsOneWidget);
+    expect(find.textContaining('may have been saved'), findsNothing);
+    expect(find.text('Retry'), findsOneWidget);
+  });
+
+  testWidgets('account replacement during inspection rejects delayed data', (
+    tester,
+  ) async {
+    final inspection = Completer<http.Response>();
+    var gets = 0;
+    final fixture = await observationUiFixture((request) async {
+      if (request.method == 'POST') return http.Response('{}', 500);
+      gets += 1;
+      if (gets == 1) return jsonHttpResponse([observationJson(1)]);
+      return inspection.future;
+    });
+    await tester.pumpWidget(MaterialApp(home: _Host(fixture: fixture)));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await _submitObservation(tester);
+    await _returnForInspection(tester);
+    await tester.pump();
+    await replaceObservationUiAccount(fixture);
+    await tester.pumpAndSettle();
+    expect(find.byType(CropObservationsScreen), findsNothing);
+    inspection.complete(
+      jsonHttpResponse([observationJson(7, notes: 'Old inspection')]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Old inspection'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('logout during inspection rejects delayed data', (tester) async {
+    final inspection = Completer<http.Response>();
+    var gets = 0;
+    final fixture = await observationUiFixture((request) async {
+      if (request.url.path.endsWith('/logout')) return http.Response('', 204);
+      if (request.method == 'POST') return http.Response('{}', 500);
+      gets += 1;
+      if (gets == 1) return jsonHttpResponse([observationJson(1)]);
+      return inspection.future;
+    });
+    await tester.pumpWidget(MaterialApp(home: _Host(fixture: fixture)));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await _submitObservation(tester);
+    await _returnForInspection(tester);
+    await tester.pump();
+    await fixture.session.logout(fixture.authService);
+    await tester.pumpAndSettle();
+    expect(find.byType(CropObservationsScreen), findsNothing);
+    inspection.complete(
+      jsonHttpResponse([observationJson(8, notes: 'Logged out inspection')]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Logged out inspection'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('disposal during inspection ignores delayed response', (
+    tester,
+  ) async {
+    final inspection = Completer<http.Response>();
+    var gets = 0;
+    final fixture = await observationUiFixture((request) async {
+      if (request.method == 'POST') return http.Response('{}', 500);
+      gets += 1;
+      if (gets == 1) return jsonHttpResponse([observationJson(1)]);
+      return inspection.future;
+    });
+    await _pump(tester, fixture);
+    await tester.pumpAndSettle();
+    await _submitObservation(tester);
+    await _returnForInspection(tester);
+    await tester.pump();
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    inspection.complete(
+      jsonHttpResponse([observationJson(9, notes: 'Disposed inspection')]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Disposed inspection'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final config in [
     (const Size(320, 700), 1.0),
     (const Size(1500, 1000), 1.0),
@@ -284,6 +616,34 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+}
+
+Future<void> _submitObservation(
+  WidgetTester tester, {
+  String addKey = 'add-observation-button',
+}) async {
+  await tester.tap(find.byKey(Key(addKey)));
+  await tester.pumpAndSettle();
+  await tester.enterText(
+    find.byKey(const Key('observation-date-field')),
+    '2026-11-29',
+  );
+  await tester.tap(find.byKey(const Key('observation-category-field')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('General').last);
+  await tester.pumpAndSettle();
+  await tester.enterText(
+    find.byKey(const Key('observation-notes-field')),
+    'Field note',
+  );
+  await tester.tap(find.byKey(const Key('save-observation-button')));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _returnForInspection(WidgetTester tester) async {
+  final inspect = find.byKey(const Key('inspect-observations-button'));
+  tester.widget<FilledButton>(inspect).onPressed!();
+  await tester.pump();
 }
 
 Future<void> _pump(
