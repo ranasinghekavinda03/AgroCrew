@@ -46,6 +46,8 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
   String? _refreshError;
   String? _loadMoreError;
   String? _inspectionMessage;
+  AddCropObservationOutcome? _pendingCreationOutcome;
+  int? _postCreationRequestBoundary;
 
   @override
   void initState() {
@@ -94,6 +96,9 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
         _loading = true;
         _refreshing = false;
         _loadingMore = false;
+        _pendingCreationOutcome = null;
+        _postCreationRequestBoundary = null;
+        _inspectionMessage = null;
       });
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -136,6 +141,8 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
         offset: 0,
       );
       if (!_accept(serial)) return;
+      final qualifiesForPostCreationInspection =
+          _qualifiesForPostCreationInspection(serial);
       final ids = <int>{};
       setState(() {
         _observations
@@ -147,8 +154,15 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
         _refreshing = false;
         _firstPageActive = false;
         _parentUnavailable = false;
-        if (_inspectionMessage != null) {
-          _inspectionMessage = 'The timeline was refreshed. Review it before trying to save the observation again.';
+        if (qualifiesForPostCreationInspection) {
+          if (_pendingCreationOutcome == AddCropObservationOutcome.uncertain) {
+            _inspectionMessage = 'The observation may have been saved. The authoritative timeline was refreshed; review existing entries before repeating the uncertain submission.';
+          } else {
+            _inspectionMessage =
+                'Observation saved. The authoritative timeline was refreshed.';
+          }
+          _pendingCreationOutcome = null;
+          _postCreationRequestBoundary = null;
         }
       });
       await _runDeferredRefresh();
@@ -171,6 +185,7 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
         } else {
           _refreshError = error.message;
         }
+        _recordPostCreationRefreshFailure(serial);
       });
       await _runDeferredRefresh();
     } on Object {
@@ -185,6 +200,7 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
         } else {
           _refreshError = message;
         }
+        _recordPostCreationRefreshFailure(serial);
       });
       await _runDeferredRefresh();
     }
@@ -253,7 +269,12 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
   }
 
   Future<void> _addObservation() async {
-    if (!_sessionIsCurrent || _routeInvalidating || _parentUnavailable) return;
+    if (!_sessionIsCurrent ||
+        _routeInvalidating ||
+        _parentUnavailable ||
+        _uncertainInspectionRequired) {
+      return;
+    }
     final result = await Navigator.of(context).push<AddCropObservationResult>(
       MaterialPageRoute(
         builder: (_) => AddCropObservationScreen(
@@ -266,11 +287,31 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
     );
     if (!mounted || result == null || !_sessionIsCurrent) return;
     setState(() {
+      _pendingCreationOutcome = result.outcome;
+      _postCreationRequestBoundary = _requestSerial;
       _inspectionMessage = result.outcome == AddCropObservationOutcome.uncertain
-          ? 'The observation may have been saved. Inspect the refreshed timeline before trying again.'
+          ? 'The observation may have been saved. An authoritative refresh is required before adding another observation.'
           : 'Observation saved. Refreshing the authoritative timeline.';
     });
     await _loadFirstPage(refresh: true);
+  }
+
+  bool get _uncertainInspectionRequired =>
+      _pendingCreationOutcome == AddCropObservationOutcome.uncertain &&
+      _postCreationRequestBoundary != null;
+
+  bool _qualifiesForPostCreationInspection(int serial) {
+    final boundary = _postCreationRequestBoundary;
+    return boundary != null && serial > boundary;
+  }
+
+  void _recordPostCreationRefreshFailure(int serial) {
+    if (!_qualifiesForPostCreationInspection(serial)) return;
+    if (_pendingCreationOutcome == AddCropObservationOutcome.uncertain) {
+      _inspectionMessage = 'The observation may have been saved. An authoritative refresh is required before adding another observation.';
+    } else if (_pendingCreationOutcome == AddCropObservationOutcome.confirmed) {
+      _inspectionMessage = 'Observation saved, but the timeline could not be refreshed. Retry the authoritative refresh.';
+    }
   }
 
   Future<void> _openDetails(CropObservation observation) async {
@@ -323,7 +364,7 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
         ? null
         : FloatingActionButton.extended(
             key: const Key('add-observation-button'),
-            onPressed: _addObservation,
+            onPressed: _uncertainInspectionRequired ? null : _addObservation,
             icon: const Icon(Icons.add),
             label: const Text('Add Observation'),
           ),
@@ -339,6 +380,9 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
 
   Widget _body() {
     if (_loading && _observations.isEmpty) {
+      if (_uncertainInspectionRequired) {
+        return _InspectionLoading(message: _inspectionMessage!);
+      }
       return const Center(
         child: Column(
           key: Key('observations-loading'),
@@ -354,12 +398,21 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
     if (_parentUnavailable) {
       return _StateMessage(
         key: const Key('observations-parent-unavailable'),
-        message: _initialError ?? 'This crop cycle is unavailable.',
+        message: _uncertainInspectionRequired
+            ? '${_inspectionMessage!}\n\n${_initialError ?? 'This crop cycle is unavailable.'}'
+            : _initialError ?? 'This crop cycle is unavailable.',
         actionLabel: 'Return to Crop Cycle',
         onAction: () => Navigator.of(context).pop(),
       );
     }
     if (_initialError != null && _observations.isEmpty) {
+      if (_uncertainInspectionRequired) {
+        return _InspectionError(
+          error: _initialError!,
+          warning: _inspectionMessage!,
+          onRetry: () => _loadFirstPage(refresh: true),
+        );
+      }
       return _StateMessage(
         key: const Key('observations-error'),
         message: _initialError!,
@@ -381,7 +434,12 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
           ],
           if (_inspectionMessage != null) ...[
             const SizedBox(height: 12),
-            _Notice(message: _inspectionMessage!),
+            _Notice(
+              message: _inspectionMessage!,
+              onRetry: _uncertainInspectionRequired && !_firstPageActive
+                  ? () => _loadFirstPage(refresh: true)
+                  : null,
+            ),
           ],
           if (_refreshError != null) ...[
             const SizedBox(height: 12),
@@ -404,7 +462,9 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
                     const SizedBox(height: 16),
                     FilledButton.icon(
                       key: const Key('empty-add-observation-button'),
-                      onPressed: _addObservation,
+                      onPressed: _uncertainInspectionRequired
+                          ? null
+                          : _addObservation,
                       icon: const Icon(Icons.add),
                       label: const Text('Add Observation'),
                     ),
@@ -524,14 +584,90 @@ class _StateMessage extends StatelessWidget {
 }
 
 class _Notice extends StatelessWidget {
-  const _Notice({required this.message});
+  const _Notice({required this.message, this.onRetry});
   final String message;
+  final VoidCallback? onRetry;
   @override
   Widget build(BuildContext context) => Material(
     key: const Key('observations-inspection-message'),
     color: Theme.of(context).colorScheme.secondaryContainer,
     borderRadius: BorderRadius.circular(12),
-    child: Padding(padding: const EdgeInsets.all(16), child: Text(message)),
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(message),
+          if (onRetry != null) ...[
+            const SizedBox(height: 8),
+            TextButton.icon(
+              key: const Key('retry-observation-inspection'),
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry Inspection'),
+            ),
+          ],
+        ],
+      ),
+    ),
+  );
+}
+
+class _InspectionLoading extends StatelessWidget {
+  const _InspectionLoading({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    key: const Key('observation-inspection-loading'),
+    physics: const AlwaysScrollableScrollPhysics(),
+    padding: const EdgeInsets.all(24),
+    children: [
+      _Notice(message: message),
+      const SizedBox(height: 32),
+      const Center(child: CircularProgressIndicator()),
+      const SizedBox(height: 16),
+      const Text(
+        'Refreshing the authoritative observation timeline...',
+        textAlign: TextAlign.center,
+      ),
+    ],
+  );
+}
+
+class _InspectionError extends StatelessWidget {
+  const _InspectionError({
+    required this.error,
+    required this.warning,
+    required this.onRetry,
+  });
+
+  final String error;
+  final String warning;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    key: const Key('observation-inspection-error'),
+    physics: const AlwaysScrollableScrollPhysics(),
+    padding: const EdgeInsets.all(24),
+    children: [
+      _Notice(message: warning),
+      const SizedBox(height: 12),
+      Material(
+        color: Theme.of(context).colorScheme.errorContainer,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(padding: const EdgeInsets.all(16), child: Text(error)),
+      ),
+      const SizedBox(height: 16),
+      FilledButton.icon(
+        key: const Key('retry-observation-inspection'),
+        onPressed: onRetry,
+        icon: const Icon(Icons.refresh),
+        label: const Text('Retry Inspection'),
+      ),
+    ],
   );
 }
 
