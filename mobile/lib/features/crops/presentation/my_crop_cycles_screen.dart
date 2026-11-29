@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../auth/data/auth_session.dart';
 import '../../farms/data/farm_service.dart';
 import '../data/crop_cycle_service.dart';
+import '../data/crop_observation_service.dart';
 import '../data/models/crop_cycle.dart';
 import 'add_crop_cycle_screen.dart';
 import 'crop_cycle_details_screen.dart';
@@ -15,11 +16,13 @@ class MyCropCyclesScreen extends StatefulWidget {
     required this.cropCycleService,
     required this.farmService,
     required this.session,
+    this.cropObservationService,
   });
 
   final CropCycleService cropCycleService;
   final FarmService farmService;
   final AuthSession session;
+  final CropObservationService? cropObservationService;
 
   @override
   State<MyCropCyclesScreen> createState() => _MyCropCyclesScreenState();
@@ -214,11 +217,9 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
   }
 
   Future<void> _refreshAfterDetailsResult() {
-    if (_firstPageRequestActive &&
-        _firstPageRequestFarmId == _selectedFarmId) {
+    if (_firstPageRequestActive && _firstPageRequestFarmId == _selectedFarmId) {
       _refreshAfterFirstPage = true;
-      final completer =
-          _deferredFirstPageRefresh ??= Completer<void>();
+      final completer = _deferredFirstPageRefresh ??= Completer<void>();
       return completer.future;
     }
     return _loadFirstPage(refresh: true);
@@ -406,6 +407,7 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
       MaterialPageRoute(
         builder: (_) => CropCycleDetailsScreen(
           cropCycleService: widget.cropCycleService,
+          cropObservationService: widget.cropObservationService,
           session: widget.session,
           cropCycleId: crop.id,
           knownFarmId: crop.farmId,
@@ -429,18 +431,13 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
               'Crop cycle deleted successfully.',
             CropCycleDetailsResult.unavailable =>
               'The unavailable crop cycle was removed from the current list.',
-            CropCycleDetailsResult.uncertain =>
-              'The mutation outcome was not confirmed. Review the refreshed list before trying again.',
+            CropCycleDetailsResult.uncertain => 'The mutation outcome was not confirmed. Review the refreshed list before trying again.',
           }
         : switch (result) {
-            CropCycleDetailsResult.updated =>
-              'The crop cycle was updated, but the list refresh failed. Retry the list refresh.',
-            CropCycleDetailsResult.deleted =>
-              'Crop cycle deleted successfully, but the list refresh failed. Retry the list refresh.',
-            CropCycleDetailsResult.unavailable =>
-              'The crop cycle is unavailable, but the list refresh failed. Retry the list refresh.',
-            CropCycleDetailsResult.uncertain =>
-              'The mutation outcome was not confirmed, and the list refresh failed. Retry the list refresh before trying another mutation.',
+            CropCycleDetailsResult.updated => 'The crop cycle was updated, but the list refresh failed. Retry the list refresh.',
+            CropCycleDetailsResult.deleted => 'Crop cycle deleted successfully, but the list refresh failed. Retry the list refresh.',
+            CropCycleDetailsResult.unavailable => 'The crop cycle is unavailable, but the list refresh failed. Retry the list refresh.',
+            CropCycleDetailsResult.uncertain => 'The mutation outcome was not confirmed, and the list refresh failed. Retry the list refresh before trying another mutation.',
           };
     ScaffoldMessenger.of(context)
       ..clearSnackBars()

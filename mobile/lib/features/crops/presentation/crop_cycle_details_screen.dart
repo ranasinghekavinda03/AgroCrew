@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../../auth/data/auth_session.dart';
 import '../data/crop_cycle_service.dart';
+import '../data/crop_observation_service.dart';
 import '../data/models/crop_cycle.dart';
 import 'edit_crop_cycle_screen.dart';
+import 'crop_observations_screen.dart';
 
 enum CropCycleDetailsResult { updated, deleted, unavailable, uncertain }
 
@@ -13,6 +15,7 @@ class CropCycleDetailsScreen extends StatefulWidget {
     required this.cropCycleService,
     required this.session,
     required this.cropCycleId,
+    this.cropObservationService,
     this.knownFarmId,
     this.knownFarmName,
   });
@@ -20,6 +23,7 @@ class CropCycleDetailsScreen extends StatefulWidget {
   final CropCycleService cropCycleService;
   final AuthSession session;
   final int cropCycleId;
+  final CropObservationService? cropObservationService;
   final int? knownFarmId;
   final String? knownFarmName;
 
@@ -203,13 +207,35 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
         setState(() {
           _inspectionRequired = true;
           _pendingResult = CropCycleDetailsResult.uncertain;
-          _mutationError =
-              'The update outcome could not be confirmed. Inspect authoritative details before editing or deleting this record.';
+          _mutationError = 'The update outcome could not be confirmed. Inspect authoritative details before editing or deleting this record.';
         });
       case EditCropCycleOutcome.unavailable:
         setState(() => _pendingResult = CropCycleDetailsResult.unavailable);
     }
     await _load();
+  }
+
+  Future<void> _openObservations() async {
+    final crop = _crop;
+    final service = widget.cropObservationService;
+    if (crop == null ||
+        service == null ||
+        _routeInvalidating ||
+        !_sessionIsCurrent ||
+        _deleting ||
+        _inspectionRequired) {
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => CropObservationsScreen(
+          cropCycleId: crop.id,
+          cropLabel: crop.cropType,
+          observationService: service,
+          session: widget.session,
+        ),
+      ),
+    );
   }
 
   Future<void> _confirmDelete() async {
@@ -295,8 +321,7 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
         _deleting = false;
         _inspectionRequired = true;
         _pendingResult = CropCycleDetailsResult.uncertain;
-        _mutationError =
-            'The deletion outcome could not be confirmed. Refresh authoritative details or return to My Crop Cycles for inspection before trying again.';
+        _mutationError = 'The deletion outcome could not be confirmed. Refresh authoritative details or return to My Crop Cycles for inspection before trying again.';
       });
     }
   }
@@ -555,6 +580,15 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
               label: const Text('Return to My Crop Cycles'),
             ),
           ] else ...[
+            if (widget.cropObservationService != null) ...[
+              FilledButton.tonalIcon(
+                key: const Key('crop-observations-button'),
+                onPressed: _deleting || _refreshing ? null : _openObservations,
+                icon: const Icon(Icons.timeline_outlined),
+                label: const Text('Crop Observations'),
+              ),
+              const SizedBox(height: 12),
+            ],
             FilledButton.icon(
               key: const Key('edit-crop-cycle-button'),
               onPressed: _deleting || _refreshing ? null : _edit,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../crops/data/crop_cycle_service.dart';
+import '../../crops/data/crop_observation_service.dart';
 import '../../crops/presentation/my_crop_cycles_screen.dart';
 import '../../farms/data/farm_service.dart';
 import '../../farms/presentation/my_farms_screen.dart';
@@ -39,6 +40,7 @@ class _AuthenticatedProfileScreenState
   late final bool _ownsFeatureApiClient;
   late final FarmService _farmService;
   late final CropCycleService _cropCycleService;
+  late final CropObservationService _cropObservationService;
 
   @override
   void initState() {
@@ -51,6 +53,11 @@ class _AuthenticatedProfileScreenState
       authService: widget.authService,
     );
     _cropCycleService = CropCycleService(
+      apiClient: _featureApiClient,
+      session: widget.session,
+      authService: widget.authService,
+    );
+    _cropObservationService = CropObservationService(
       apiClient: _featureApiClient,
       session: widget.session,
       authService: widget.authService,
@@ -210,6 +217,8 @@ class _AuthenticatedProfileScreenState
                                       MaterialPageRoute(
                                         builder: (_) => MyCropCyclesScreen(
                                           cropCycleService: _cropCycleService,
+                                          cropObservationService:
+                                              _cropObservationService,
                                           farmService: _farmService,
                                           session: widget.session,
                                         ),
