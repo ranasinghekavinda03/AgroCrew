@@ -27,6 +27,7 @@ void main() {
   testWidgets('authenticated create list detail journey uses production flow', (
     tester,
   ) async {
+    const submittedObservationDate = '2026-11-30';
     final observations = <Map<String, Object?>>[];
     final requests = <http.Request>[];
     var posts = 0;
@@ -49,15 +50,17 @@ void main() {
         final body = _body(request);
         expect(body.keys.toSet(), {'observation_date', 'category', 'notes'});
         expect(body, {
-          'observation_date': '2026-11-30',
+          'observation_date': submittedObservationDate,
           'category': 'growth',
           'notes': 'New leaves\nதமிழ் සිංහල 🌱',
         });
         final created = _observation(
           71,
+          observationDate: submittedObservationDate,
           category: 'growth',
           notes: 'New leaves\nதமிழ் සිංහල 🌱',
         );
+        expect(created['observation_date'], body['observation_date']);
         observations.insert(0, created);
         return _json(created, status: 201);
       }
@@ -103,7 +106,11 @@ void main() {
     await tester.tap(find.byKey(const Key('empty-add-observation-button')));
     await tester.pumpAndSettle();
     expect(find.text('Tomato (Crop Cycle #31)'), findsOneWidget);
-    await _enter(tester, const Key('observation-date-field'), '2026-11-30');
+    await _enter(
+      tester,
+      const Key('observation-date-field'),
+      submittedObservationDate,
+    );
     await _select(tester, const Key('observation-category-field'), 'Growth');
     await _enter(
       tester,
@@ -114,12 +121,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(posts, 1);
+    expect(observations.single['observation_date'], submittedObservationDate);
     expect(find.byKey(const ValueKey('observation-71')), findsOneWidget);
+    expect(find.text(submittedObservationDate), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('observation-71')));
     await tester.pumpAndSettle();
     expect(detailGets, 1);
     expect(find.text('Growth'), findsOneWidget);
-    expect(find.text('2026-11-27'), findsOneWidget);
+    expect(find.text(submittedObservationDate), findsOneWidget);
     expect(find.textContaining('Authoritative full note'), findsOneWidget);
     expect(find.text('Observation ID'), findsOneWidget);
     expect(find.text('Edit Observation'), findsNothing);
@@ -684,12 +693,13 @@ Map<String, Object?> _crop(int id) => {
 
 Map<String, Object?> _observation(
   int id, {
+  String observationDate = '2026-11-27',
   String category = 'general',
   String notes = 'Synthetic observation',
 }) => {
   'id': id,
   'crop_cycle_id': 31,
-  'observation_date': '2026-11-27',
+  'observation_date': observationDate,
   'category': category,
   'notes': notes,
   'created_at': '2026-11-28T10:11:12Z',
