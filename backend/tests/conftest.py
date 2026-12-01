@@ -36,7 +36,13 @@ def test_session_factory() -> Generator[sessionmaker[Session], None, None]:
 
     yield factory
 
-    Base.metadata.drop_all(engine)
+    # SQLite cannot drop a populated self-referencing table while FK checks
+    # remain enabled. Runtime operations above keep them enabled; only the
+    # disposable fixture schema teardown disables checks.
+    with engine.begin() as connection:
+        connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        Base.metadata.drop_all(connection)
+        connection.exec_driver_sql("PRAGMA foreign_keys=ON")
     engine.dispose()
 
 
