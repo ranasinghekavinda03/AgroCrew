@@ -1,20 +1,23 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import inspect
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db.models import CropCycle, CropObservation, Farm, User
 from app.schemas.crop_observation_correction import CropObservationCorrectionCreate
 from app.services.crop_observation_correction_service import (
+    CropObservationCorrectionChainIntegrityError,
     CropObservationCorrectionConflictError,
     CropObservationCorrectionPredecessorNotFoundError,
     CropObservationCorrectionServiceError,
     create_crop_observation_correction,
     get_crop_observation_correction_history,
     get_latest_crop_observation_correction,
+    _resolve_chain_tail,
 )
 
 
@@ -109,6 +112,175 @@ def test_service_conflicts_and_hidden_predecessors(
                 db, owner.id, crop.id, observation.id, first.idempotency_key,
                 _data(first.id, "Changed replay"),
             )
+
+
+def test_latest_and_history_follow_chain_when_timestamps_are_reversed(
+    test_session_factory: sessionmaker[Session],
+) -> None:
+    with test_session_factory() as db:
+        owner, crop, observation = _seed(
+            db, "correction-service-reversed-time@example.com"
+        )
+        first = create_crop_observation_correction(
+            db, owner.id, crop.id, observation.id, uuid4(), _data()
+        )
+        assert first is not None
+        second = create_crop_observation_correction(
+            db,
+            owner.id,
+            crop.id,
+            observation.id,
+            uuid4(),
+            _data(first.id, "Logical tail"),
+        )
+        assert second is not None
+
+        first.created_at = datetime(2026, 12, 2, tzinfo=timezone.utc)
+        second.created_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        db.commit()
+        db.expire_all()
+
+        history = get_crop_observation_correction_history(
+            db, owner.id, crop.id, observation.id
+        )
+        assert history is not None
+        assert history.latest is second
+        assert [item.id for item in history.corrections] == [first.id, second.id]
+        assert history.original.notes == "Original"
+
+        third = create_crop_observation_correction(
+            db,
+            owner.id,
+            crop.id,
+            observation.id,
+            uuid4(),
+            _data(second.id, "New actual tail"),
+        )
+        assert third is not None
+        assert get_latest_crop_observation_correction(
+            db, owner.id, crop.id, observation.id
+        ) is third
+        with pytest.raises(CropObservationCorrectionConflictError):
+            create_crop_observation_correction(
+                db,
+                owner.id,
+                crop.id,
+                observation.id,
+                uuid4(),
+                _data(first.id, "Stale branch"),
+            )
+        assert db.get(CropObservation, observation.id).notes == "Original"
+
+
+def test_equal_timestamps_and_independent_observations_keep_chain_order(
+    test_session_factory: sessionmaker[Session],
+) -> None:
+    with test_session_factory() as db:
+        owner, crop, first_observation = _seed(
+            db, "correction-service-equal-time@example.com"
+        )
+        second_observation = CropObservation(
+            crop_cycle_id=crop.id,
+            observation_date=date(2026, 11, 21),
+            category="soil",
+            notes="Independent original",
+        )
+        db.add(second_observation)
+        db.commit()
+
+        chain = []
+        predecessor = None
+        for index in range(3):
+            correction = create_crop_observation_correction(
+                db,
+                owner.id,
+                crop.id,
+                first_observation.id,
+                uuid4(),
+                _data(predecessor, f"Version {index}"),
+            )
+            assert correction is not None
+            chain.append(correction)
+            predecessor = correction.id
+        independent = create_crop_observation_correction(
+            db,
+            owner.id,
+            crop.id,
+            second_observation.id,
+            uuid4(),
+            _data(None, "Independent correction"),
+        )
+        assert independent is not None
+
+        tied = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        for correction in chain:
+            correction.created_at = tied
+        independent.created_at = tied
+        db.commit()
+        db.expire_all()
+
+        first_history = get_crop_observation_correction_history(
+            db, owner.id, crop.id, first_observation.id, limit=2, offset=1
+        )
+        assert first_history is not None
+        assert [item.id for item in first_history.corrections] == [
+            chain[1].id,
+            chain[2].id,
+        ]
+        assert first_history.latest.id == chain[2].id
+        second_history = get_crop_observation_correction_history(
+            db, owner.id, crop.id, second_observation.id
+        )
+        assert second_history is not None
+        assert [item.id for item in second_history.corrections] == [independent.id]
+        assert second_history.latest.id == independent.id
+
+
+def test_chain_tail_resolution_fails_safely_for_multiple_tails() -> None:
+    db = MagicMock(spec=Session)
+    db.scalars.return_value = [
+        MagicMock(spec=CropObservation),
+        MagicMock(spec=CropObservation),
+    ]
+    with pytest.raises(CropObservationCorrectionChainIntegrityError):
+        _resolve_chain_tail(db, 1)
+
+
+def test_create_early_returns_close_read_transactions_and_detach_replay(
+    test_session_factory: sessionmaker[Session],
+) -> None:
+    with test_session_factory() as db:
+        owner, crop, observation = _seed(
+            db, "correction-service-early-return@example.com"
+        )
+        assert create_crop_observation_correction(
+            db, owner.id, 999_999, observation.id, uuid4(), _data()
+        ) is None
+        assert db.in_transaction() is False
+        assert create_crop_observation_correction(
+            db, owner.id, crop.id, 999_999, uuid4(), _data()
+        ) is None
+        assert db.in_transaction() is False
+
+        key = uuid4()
+        created = create_crop_observation_correction(
+            db, owner.id, crop.id, observation.id, key, _data()
+        )
+        assert created is not None
+        replay = create_crop_observation_correction(
+            db, owner.id, crop.id, observation.id, key, _data()
+        )
+        assert replay is created
+        assert inspect(replay).detached
+        assert db.in_transaction() is False
+        assert replay.notes == "Corrected"
+        assert replay.reason == "Wrong original value"
+        history = get_crop_observation_correction_history(
+            db, owner.id, crop.id, observation.id
+        )
+        assert history is not None
+        assert len(history.corrections) == 1
+        assert history.latest.id == replay.id
 
 
 def test_service_commit_failure_rolls_back_and_sanitizes() -> None:

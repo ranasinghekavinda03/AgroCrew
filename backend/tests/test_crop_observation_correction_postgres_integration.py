@@ -1,6 +1,6 @@
 """Opt-in correction integrity/concurrency checks for disposable PostgreSQL."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime, timezone
 import os
 from uuid import uuid4
 
@@ -20,6 +20,7 @@ from app.schemas.crop_observation_correction import CropObservationCorrectionCre
 from app.services.crop_observation_correction_service import (
     CropObservationCorrectionConflictError,
     create_crop_observation_correction,
+    get_crop_observation_correction_history,
 )
 
 
@@ -29,12 +30,15 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _request() -> CropObservationCorrectionCreate:
+def _request(
+    predecessor: int | None = None,
+    notes: str = "Concurrent corrected snapshot",
+) -> CropObservationCorrectionCreate:
     return CropObservationCorrectionCreate(
-        supersedes_correction_id=None,
+        supersedes_correction_id=predecessor,
         observation_date="2026-11-30",
         category="growth",
-        notes="Concurrent corrected snapshot",
+        notes=notes,
         reason="Disposable concurrency check",
     )
 
@@ -116,6 +120,40 @@ def test_real_postgres_constraints_locks_and_concurrent_idempotency() -> None:
             )
         assert [status for status, _ in same_results] == ["created", "created"]
         assert len({identifier for _, identifier in same_results}) == 1
+        first_correction_id = same_results[0][1]
+        assert first_correction_id is not None
+
+        with SessionLocal() as db:
+            successor = create_crop_observation_correction(
+                db,
+                owner_id,
+                crop_id,
+                first_id,
+                uuid4(),
+                _request(first_correction_id, "Logical PostgreSQL tail"),
+            )
+            assert successor is not None
+            predecessor = db.get(CropObservationCorrection, first_correction_id)
+            assert predecessor is not None
+            predecessor.created_at = datetime(2026, 12, 2, tzinfo=timezone.utc)
+            successor.created_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+            db.commit()
+            history = get_crop_observation_correction_history(
+                db, owner_id, crop_id, first_id
+            )
+            assert history is not None
+            assert [item.id for item in history.corrections] == [
+                predecessor.id,
+                successor.id,
+            ]
+            assert history.latest.id == successor.id
+
+            replay = create_crop_observation_correction(
+                db, owner_id, crop_id, first_id, same_key, _request()
+            )
+            assert replay is not None and replay.id == predecessor.id
+            assert inspect(replay).detached
+            assert db.in_transaction() is False
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             competing = list(

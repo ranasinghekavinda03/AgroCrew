@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import pytest
@@ -163,6 +164,7 @@ def test_create_chain_history_idempotency_and_backward_compatibility(
 
 def test_empty_and_paginated_history_always_returns_independent_latest(
     client: TestClient,
+    test_session_factory: sessionmaker[Session],
 ) -> None:
     token = _login(client, "correction-history@example.com")
     crop, original = _graph(client, token)
@@ -186,6 +188,17 @@ def test_empty_and_paginated_history_always_returns_independent_latest(
         assert response.status_code == 201
         created.append(response.json())
         predecessor = response.json()["id"]
+    with test_session_factory() as db:
+        reversed_stamps = [
+            datetime(2026, 12, 3, tzinfo=timezone.utc),
+            datetime(2026, 12, 2, tzinfo=timezone.utc),
+            datetime(2026, 12, 1, tzinfo=timezone.utc),
+        ]
+        for correction, stamp in zip(created, reversed_stamps, strict=True):
+            persisted = db.get(CropObservationCorrection, correction["id"])
+            assert persisted is not None
+            persisted.created_at = stamp
+        db.commit()
     page = client.get(f"{url}?limit=1&offset=1", headers=_headers(token)).json()
     assert [item["id"] for item in page["corrections"]] == [created[1]["id"]]
     assert page["latest"]["correction_id"] == created[2]["id"]
