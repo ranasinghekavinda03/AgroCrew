@@ -1,9 +1,9 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import exists, literal, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased, object_session
 
 from app.db.models.crop_cycle import CropCycle
 from app.db.models.crop_observation import CropObservation
@@ -22,6 +22,12 @@ class CropObservationCorrectionConflictError(Exception):
 
 class CropObservationCorrectionPredecessorNotFoundError(Exception):
     """The supplied predecessor is not visible under this base Observation."""
+
+
+class CropObservationCorrectionChainIntegrityError(
+    CropObservationCorrectionServiceError
+):
+    """Persisted correction rows do not form one valid linear chain."""
 
 
 @dataclass(frozen=True)
@@ -46,16 +52,87 @@ def _base_observation_query(crop_cycle_id: int, observation_id: int):
     )
 
 
-def _latest_query(observation_id: int):
+def _chain_tail_query(observation_id: int):
+    successor = aliased(CropObservationCorrection)
+    return select(CropObservationCorrection).where(
+        CropObservationCorrection.observation_id == observation_id,
+        ~exists(
+            select(1).where(
+                successor.observation_id == observation_id,
+                successor.supersedes_correction_id
+                == CropObservationCorrection.id,
+            )
+        ),
+    )
+
+
+def _resolve_chain_tail(
+    db: Session,
+    observation_id: int,
+    *,
+    for_update: bool = False,
+) -> CropObservationCorrection | None:
+    query = _chain_tail_query(observation_id).order_by(
+        CropObservationCorrection.id.asc()
+    ).limit(2)
+    if for_update:
+        query = query.with_for_update()
+    tails = list(db.scalars(query))
+    if len(tails) > 1:
+        raise CropObservationCorrectionChainIntegrityError
+    if tails:
+        return tails[0]
+    if db.scalar(
+        select(
+            exists().where(
+                CropObservationCorrection.observation_id == observation_id
+            )
+        )
+    ):
+        raise CropObservationCorrectionChainIntegrityError
+    return None
+
+
+def _history_query(observation_id: int):
+    chain = (
+        select(
+            CropObservationCorrection.id.label("correction_id"),
+            literal(0).label("chain_position"),
+        )
+        .where(
+            CropObservationCorrection.observation_id == observation_id,
+            CropObservationCorrection.supersedes_correction_id.is_(None),
+        )
+        .cte("correction_chain", recursive=True)
+    )
+    successor = aliased(CropObservationCorrection)
+    chain = chain.union_all(
+        select(
+            successor.id,
+            chain.c.chain_position + 1,
+        ).where(
+            successor.observation_id == observation_id,
+            successor.supersedes_correction_id == chain.c.correction_id,
+        )
+    )
     return (
         select(CropObservationCorrection)
-        .where(CropObservationCorrection.observation_id == observation_id)
-        .order_by(
-            CropObservationCorrection.created_at.desc(),
-            CropObservationCorrection.id.desc(),
-        )
-        .limit(1)
+        .join(chain, CropObservationCorrection.id == chain.c.correction_id)
+        .order_by(chain.c.chain_position.asc())
     )
+
+
+def _release_read_transaction(
+    db: Session,
+    value: CropObservationCorrection | None = None,
+) -> CropObservationCorrection | None:
+    # Detach a replay before rollback so its already-loaded response fields are
+    # not expired. Rollback then closes the read transaction and releases any
+    # parent/base row locks acquired by this service call.
+    if value is not None and object_session(value) is db:
+        db.expunge(value)
+    db.rollback()
+    return value
 
 
 def _matches_request(
@@ -99,21 +176,23 @@ def create_crop_observation_correction(
             _owned_crop_query(owner_id, crop_cycle_id).with_for_update()
         )
         if crop is None:
+            _release_read_transaction(db)
             return None
 
         observation = db.scalar(
             _base_observation_query(crop_cycle_id, observation_id).with_for_update()
         )
         if observation is None:
+            _release_read_transaction(db)
             return None
 
         existing = _correction_by_key(db, idempotency_key)
         if existing is not None:
             if _matches_request(existing, observation.id, data):
-                return existing
+                return _release_read_transaction(db, existing)
             raise CropObservationCorrectionConflictError
 
-        latest = db.scalar(_latest_query(observation.id).with_for_update())
+        latest = _resolve_chain_tail(db, observation.id, for_update=True)
         predecessor_id = data.supersedes_correction_id
         if predecessor_id is None:
             if latest is not None:
@@ -155,11 +234,14 @@ def create_crop_observation_correction(
             if existing is not None and _matches_request(
                 existing, observation_id, data
             ):
-                return existing
+                return _release_read_transaction(db, existing)
         except SQLAlchemyError:
             db.rollback()
             raise CropObservationCorrectionServiceError from None
         raise CropObservationCorrectionConflictError from None
+    except CropObservationCorrectionServiceError:
+        db.rollback()
+        raise
     except SQLAlchemyError:
         db.rollback()
         raise CropObservationCorrectionServiceError from None
@@ -184,18 +266,16 @@ def get_crop_observation_correction_history(
             return None
         corrections = list(
             db.scalars(
-                select(CropObservationCorrection)
-                .where(CropObservationCorrection.observation_id == observation_id)
-                .order_by(
-                    CropObservationCorrection.created_at.asc(),
-                    CropObservationCorrection.id.asc(),
-                )
+                _history_query(observation_id)
                 .offset(offset)
                 .limit(limit)
             )
         )
-        latest = db.scalar(_latest_query(observation_id))
+        latest = _resolve_chain_tail(db, observation_id)
         return CropObservationCorrectionHistory(original, corrections, latest)
+    except CropObservationCorrectionServiceError:
+        db.rollback()
+        raise
     except SQLAlchemyError:
         db.rollback()
         raise CropObservationCorrectionServiceError from None
