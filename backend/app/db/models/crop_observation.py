@@ -8,6 +8,7 @@ from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.db.models.crop_cycle import CropCycle
+    from app.db.models.crop_observation_correction import CropObservationCorrection
 
 
 CROP_OBSERVATION_CATEGORIES = (
@@ -64,3 +65,7 @@ class CropObservation(Base):
     )
 
     crop_cycle: Mapped["CropCycle"] = relationship(back_populates="observations")
+    corrections: Mapped[list["CropObservationCorrection"]] = relationship(
+        back_populates="observation",
+        passive_deletes="all",
+    )
