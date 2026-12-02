@@ -55,6 +55,8 @@ def test_crop_cycle_persists_all_fields_and_generated_values(
         assert cycle.status == "active"
         assert cycle.plant_count == 40
         assert cycle.notes is None
+        assert cycle.archived_at is None
+        assert cycle.version == 1
         assert cycle.created_at is not None
         assert cycle.updated_at is not None
 
@@ -248,7 +250,7 @@ def test_crop_cycle_metadata_matches_expected_schema(
     assert set(columns) == {
         "id", "farm_id", "crop_type", "variety", "planting_date",
         "expected_harvest_date", "status", "plant_count", "notes",
-        "created_at", "updated_at",
+        "archived_at", "version", "created_at", "updated_at",
     }
     assert columns["farm_id"]["nullable"] is False
     assert columns["crop_type"]["nullable"] is False
@@ -259,10 +261,19 @@ def test_crop_cycle_metadata_matches_expected_schema(
         "ck_crop_cycles_harvest_not_before_planting",
         "ck_crop_cycles_plant_count_positive",
         "ck_crop_cycles_status_valid",
+        "ck_crop_cycles_version_positive",
     }
     assert "ix_crop_cycles_farm_id" in indexes
+    assert "ix_crop_cycles_farm_archive_order" in indexes
     assert foreign_keys[0]["referred_table"] == "farms"
     assert foreign_keys[0]["options"]["ondelete"] == "RESTRICT"
+    assert CropCycle.__table__.c.archived_at.type.timezone is True
+
+
+def test_crop_cycle_version_must_be_positive(
+    test_session_factory: sessionmaker[Session],
+) -> None:
+    _assert_invalid_cycle(test_session_factory, version=0)
 
 
 def _assert_invalid_cycle(

@@ -45,6 +45,7 @@ def test_create_validates_and_persists_crop_cycle(client: TestClient, test_sessi
     assert body["id"] > 0 and body["farm_id"] == farm["id"]
     assert body["crop_type"] == "Tōmato" and body["variety"] == "Roma"
     assert body["status"] == "planned" and body["plant_count"] == 120
+    assert body["archived_at"] is None and body["version"] == 1
     assert body["planting_date"] == "2026-10-15" and body["expected_harvest_date"] == "2026-12-20"
     assert "user_id" not in body and "password_hash" not in body
     with test_session_factory() as db:
@@ -56,7 +57,9 @@ def test_create_validates_and_persists_crop_cycle(client: TestClient, test_sessi
     {"crop_type": "   "}, {"crop_type": "x" * 129}, {"planting_date": "2026-02-30"},
     {"planting_date": "2026-10-15T00:00:00Z"}, {"expected_harvest_date": "2026-10-14"},
     {"status": "growing"}, {"plant_count": 0}, {"plant_count": -1}, {"plant_count": True},
-    {"user_id": 44}, {"created_at": "2026-10-15T00:00:00Z"}, {"notes": "x" * 10001},
+    {"user_id": 44}, {"created_at": "2026-10-15T00:00:00Z"},
+    {"archived_at": "2026-10-15T00:00:00Z"}, {"version": 2},
+    {"notes": "x" * 10001},
 ])
 def test_invalid_create_payloads_do_not_persist(client: TestClient, test_session_factory: sessionmaker[Session], payload: dict) -> None:
     token = _login(client, "crop-invalid@example.com")
@@ -113,6 +116,7 @@ def test_get_put_delete_ownership_and_full_replacement(client: TestClient, test_
     assert updated["id"] == crop["id"] and updated["farm_id"] == farm["id"]
     assert updated["created_at"] == crop["created_at"] and updated["updated_at"] > crop["updated_at"]
     assert updated["variety"] is None and updated["plant_count"] is None and updated["notes"] is None
+    assert updated["version"] == crop["version"] + 1
     assert client.put(f"/api/v1/crops/{crop['id']}", headers=_headers(token_a), json={"crop_type": "Moved", "planting_date": "2026-10-16", "status": "active", "farm_id": 2}).status_code == 422
     assert client.put(f"/api/v1/crops/{crop['id']}", headers=_headers(token_a), json={"crop_type": "Bad", "planting_date": "2026-10-16", "expected_harvest_date": "2026-01-01", "status": "active"}).status_code == 422
     assert client.put(f"/api/v1/crops/{crop['id']}", headers=_headers(token_b), json={"crop_type": "Stolen", "planting_date": "2026-10-16", "status": "active"}).status_code == 404
