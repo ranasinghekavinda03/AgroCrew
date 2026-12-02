@@ -66,6 +66,12 @@ class CropCycleUpdate(CropCycleFields):
     """Full replacement; omitted optional fields are cleared to null."""
 
 
+class CropCycleArchiveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: StrictInt = Field(gt=0)
+
+
 class CropCycleResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -78,5 +84,7 @@ class CropCycleResponse(BaseModel):
     status: CropStatus
     plant_count: int | None
     notes: str | None
+    archived_at: datetime | None
+    version: int
     created_at: datetime
     updated_at: datetime
