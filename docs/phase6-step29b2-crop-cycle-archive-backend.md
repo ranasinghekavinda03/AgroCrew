@@ -126,6 +126,8 @@ These paths are the complete authoritative implementation source; the review evi
 
 The Flutter `CropCycle.fromJson` implementation checks that its existing required keys are present but does not reject unknown keys. It therefore tolerates additive `archived_at` and `version` response fields. Its create/update encoders do not send those fields. No Flutter production file was changed.
 
+The current Flutter collection service does not request `archived=true` and no Archive UI exists yet. Consequently, after a CropCycle is archived it disappears from the current My Crop Cycles collection until it is restored through the backend or a later Flutter Archive UI is implemented. Direct backend reads and historical Observation/Correction reads remain available.
+
 ## Verification
 
 Focused API/model/Observation/Correction run: 121 passed, exit 0.
