@@ -8,6 +8,7 @@ from app.db.models.user import User
 from app.db.session import get_db
 from app.schemas.crop_observation import CropObservationCreate, CropObservationResponse
 from app.services.crop_observation_service import (
+    CropObservationArchivedError,
     CropObservationServiceError,
     create_crop_observation,
     get_user_crop_observation,
@@ -26,6 +27,7 @@ ERROR_RESPONSES = {
     401: {"description": "Missing or invalid Bearer access token."},
     404: {"description": "The crop or observation does not exist for this owner."},
     422: {"description": "The request data is invalid."},
+    409: {"description": "The archived crop does not accept new observations."},
 }
 
 
@@ -64,6 +66,11 @@ def create_owned_crop_observation(
             crop_cycle_id,
             data,
         )
+    except CropObservationArchivedError:
+        raise HTTPException(
+            status_code=409,
+            detail="Archived crops must be restored before adding observations.",
+        ) from None
     except CropObservationServiceError:
         raise _unavailable() from None
     if observation is None:

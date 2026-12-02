@@ -20,6 +20,12 @@ class CropObservationCorrectionConflictError(Exception):
     """The expected chain state or idempotency scope conflicts."""
 
 
+class CropObservationCorrectionArchivedError(
+    CropObservationCorrectionConflictError
+):
+    """A new correction was attempted on an archived crop cycle."""
+
+
 class CropObservationCorrectionPredecessorNotFoundError(Exception):
     """The supplied predecessor is not visible under this base Observation."""
 
@@ -191,6 +197,9 @@ def create_crop_observation_correction(
             if _matches_request(existing, observation.id, data):
                 return _release_read_transaction(db, existing)
             raise CropObservationCorrectionConflictError
+
+        if crop.archived_at is not None:
+            raise CropObservationCorrectionArchivedError
 
         latest = _resolve_chain_tail(db, observation.id, for_update=True)
         predecessor_id = data.supersedes_correction_id

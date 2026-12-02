@@ -15,6 +15,7 @@ from app.schemas.crop_observation_correction import (
     CropObservationLatestResponse,
 )
 from app.services.crop_observation_correction_service import (
+    CropObservationCorrectionArchivedError,
     CropObservationCorrectionConflictError,
     CropObservationCorrectionPredecessorNotFoundError,
     CropObservationCorrectionServiceError,
@@ -84,6 +85,11 @@ def create_owned_crop_observation_correction(
             idempotency_key,
             data,
         )
+    except CropObservationCorrectionArchivedError:
+        raise HTTPException(
+            status_code=409,
+            detail="Archived crops must be restored before adding corrections.",
+        ) from None
     except CropObservationCorrectionPredecessorNotFoundError:
         raise _predecessor_not_found() from None
     except CropObservationCorrectionConflictError:

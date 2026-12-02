@@ -12,6 +12,10 @@ class CropObservationServiceError(Exception):
     """An observation operation failed without exposing database details."""
 
 
+class CropObservationArchivedError(CropObservationServiceError):
+    """A new observation was attempted on an archived crop cycle."""
+
+
 def _owned_crop_query(owner_id: int, crop_cycle_id: int):
     return select(CropCycle).join(Farm).where(
         CropCycle.id == crop_cycle_id,
@@ -32,6 +36,8 @@ def create_crop_observation(
         )
         if crop is None:
             return None
+        if crop.archived_at is not None:
+            raise CropObservationArchivedError
 
         observation = CropObservation(
             crop_cycle_id=crop.id,
@@ -41,6 +47,9 @@ def create_crop_observation(
         db.commit()
         db.refresh(observation)
         return observation
+    except CropObservationArchivedError:
+        db.rollback()
+        raise
     except SQLAlchemyError:
         db.rollback()
         raise CropObservationServiceError from None
