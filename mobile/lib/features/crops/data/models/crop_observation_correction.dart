@@ -302,7 +302,8 @@ class CropObservationCorrectionHistory {
       throw const FormatException('Correction history identity is invalid.');
     }
     if (latest.source == CropObservationLatestSource.original) {
-      if (latest.observationDate != original.observationDate ||
+      if (corrections.isNotEmpty ||
+          latest.observationDate != original.observationDate ||
           latest.category != original.category ||
           latest.notes != original.notes ||
           latest.createdAt != original.createdAt) {
