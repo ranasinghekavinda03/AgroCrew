@@ -108,6 +108,18 @@ class ApiClient {
     allowEmptyBody: true,
   );
 
+  Future<ApiDecodedResponse> deleteJsonWithHeaders(
+    Uri uri,
+    Map<String, Object?> body, {
+    Map<String, String>? headers,
+  }) => _decodedRequest(
+    () => _client.delete(
+      uri,
+      headers: {'Content-Type': 'application/json', ...?headers},
+      body: jsonEncode(body),
+    ),
+  );
+
   Future<ApiDecodedResponse> _decodedRequest(
     Future<http.Response> Function() send, {
     bool allowEmptyBody = false,
