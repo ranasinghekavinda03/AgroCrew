@@ -217,6 +217,15 @@ void main() {
         throwsFormatException,
       );
     });
+
+    test('default generator creates distinct RFC 4122 UUID-v4 values', () {
+      final values = List.generate(32, (_) => generateSecureCorrectionUuid());
+      final pattern = RegExp(
+        r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+      );
+      expect(values.every(pattern.hasMatch), isTrue);
+      expect(values.toSet(), hasLength(values.length));
+    });
   });
 
   group('history', () {
@@ -246,6 +255,13 @@ void main() {
       final history = _parseHistory(json, limit: 2, offset: 1);
       expect(history.corrections.map((item) => item.id), [32, 33]);
       expect(history.latest.correctionId, 99);
+    });
+
+    test('rejects a nonempty page when original is reported latest', () {
+      expect(
+        () => _parseHistory(_historyJson(corrections: [_correctionJson(31)])),
+        throwsFormatException,
+      );
     });
 
     test('does not require omitted predecessors on a partial page', () {
