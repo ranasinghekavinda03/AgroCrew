@@ -7,7 +7,12 @@ import '../data/models/crop_observation.dart';
 import '../data/models/crop_observation_correction.dart';
 import 'crop_observation_labels.dart';
 
-enum AddCropObservationCorrectionOutcome { confirmed, uncertain, cancelled }
+enum AddCropObservationCorrectionOutcome {
+  confirmed,
+  uncertain,
+  conflict,
+  cancelled,
+}
 
 class AddCropObservationCorrectionResult {
   const AddCropObservationCorrectionResult._(
@@ -25,10 +30,11 @@ class AddCropObservationCorrectionResult {
 
   const AddCropObservationCorrectionResult.uncertain(
     CropObservationCorrectionIntent intent,
-  ) : this._(
-        AddCropObservationCorrectionOutcome.uncertain,
-        intent: intent,
-      );
+  ) : this._(AddCropObservationCorrectionOutcome.uncertain, intent: intent);
+
+  const AddCropObservationCorrectionResult.conflict(
+    CropObservationCorrectionIntent intent,
+  ) : this._(AddCropObservationCorrectionOutcome.conflict, intent: intent);
 
   const AddCropObservationCorrectionResult.cancelled()
     : this._(AddCropObservationCorrectionOutcome.cancelled);
@@ -79,6 +85,7 @@ class _AddCropObservationCorrectionScreenState
   bool _submitting = false;
   bool _routeInvalidating = false;
   bool _requiresInspection = false;
+  bool _requiresHistoryRefresh = false;
   String? _lifecycleError;
   String? _submitError;
   CropObservationCorrectionIntent? _intent;
@@ -198,6 +205,14 @@ class _AddCropObservationCorrectionScreenState
       _lifecycleError == null &&
       !_submitting &&
       !_requiresInspection &&
+      !_requiresHistoryRefresh &&
+      !_routeInvalidating &&
+      _sessionIsCurrent;
+
+  bool get _canExitWithoutSubmitting =>
+      !_submitting &&
+      !_requiresInspection &&
+      !_requiresHistoryRefresh &&
       !_routeInvalidating &&
       _sessionIsCurrent;
 
@@ -233,9 +248,8 @@ class _AddCropObservationCorrectionScreenState
       );
       if (!_accept(serial)) return;
       if (!mounted) return;
-      Navigator.of(
-        context,
-      ).pop(AddCropObservationCorrectionResult.confirmed(correction));
+      Navigator.of(context)
+          .pop(AddCropObservationCorrectionResult.confirmed(correction));
     } on CropObservationCorrectionException catch (error) {
       if (!_accept(serial)) return;
       if (error.type == CropObservationCorrectionFailureType.unauthorized ||
@@ -248,9 +262,11 @@ class _AddCropObservationCorrectionScreenState
         _requiresInspection =
             error.type ==
             CropObservationCorrectionFailureType.ambiguousCreation;
-        _submitError = error.type ==
-                CropObservationCorrectionFailureType.conflict
-            ? 'The Observation history changed or the Crop Cycle became read-only. Refresh the authoritative history before creating another correction.'
+        _requiresHistoryRefresh =
+            error.type == CropObservationCorrectionFailureType.conflict;
+        _submitError =
+            error.type == CropObservationCorrectionFailureType.conflict
+            ? 'The Observation history changed or the Crop Cycle became read-only. Return to refresh authoritative history before creating another correction.'
             : error.message;
       });
     } on Object {
@@ -258,34 +274,41 @@ class _AddCropObservationCorrectionScreenState
       setState(() {
         _submitting = false;
         _requiresInspection = true;
-        _submitError =
-            'The correction may have been saved. Review the correction history before trying again.';
+        _submitError = 'The correction may have been saved. Review the correction history before trying again.';
       });
     }
   }
 
   void _cancel() {
-    if (_canEdit) {
-      Navigator.of(
-        context,
-      ).pop(const AddCropObservationCorrectionResult.cancelled());
+    if (_canExitWithoutSubmitting) {
+      Navigator.of(context)
+          .pop(const AddCropObservationCorrectionResult.cancelled());
+    }
+  }
+
+  void _returnForConflictRefresh() {
+    final intent = _intent;
+    if (!_submitting && _requiresHistoryRefresh && intent != null) {
+      Navigator.of(context)
+          .pop(AddCropObservationCorrectionResult.conflict(intent));
     }
   }
 
   void _inspectHistory() {
     final intent = _intent;
     if (!_submitting && _requiresInspection && intent != null) {
-      Navigator.of(
-        context,
-      ).pop(AddCropObservationCorrectionResult.uncertain(intent));
+      Navigator.of(context)
+          .pop(AddCropObservationCorrectionResult.uncertain(intent));
     }
   }
 
   @override
-  Widget build(BuildContext context) => PopScope<AddCropObservationCorrectionResult>(
+  Widget build(
+    BuildContext context,
+  ) => PopScope<AddCropObservationCorrectionResult>(
     canPop: false,
     onPopInvokedWithResult: (didPop, result) {
-      if (!didPop && _canEdit) _cancel();
+      if (!didPop && _canExitWithoutSubmitting) _cancel();
     },
     child: Scaffold(
       appBar: AppBar(
@@ -293,7 +316,7 @@ class _AddCropObservationCorrectionScreenState
         actions: [
           TextButton(
             key: const Key('cancel-correction-button'),
-            onPressed: _canEdit ? _cancel : null,
+            onPressed: _canExitWithoutSubmitting ? _cancel : null,
             child: const Text('Cancel'),
           ),
         ],
@@ -313,8 +336,7 @@ class _AddCropObservationCorrectionScreenState
                     children: [
                       _Notice(
                         icon: Icons.history_outlined,
-                        text:
-                            'This creates a new immutable correction. The original Observation and all earlier corrections will be preserved.',
+                        text: 'This creates a new immutable correction. The original Observation and all earlier corrections will be preserved.',
                       ),
                       const SizedBox(height: 16),
                       _ReadOnlyValue(
@@ -331,7 +353,8 @@ class _AddCropObservationCorrectionScreenState
                       const SizedBox(height: 12),
                       _ReadOnlyValue(
                         label: 'Current authoritative version',
-                        value: _latest.source ==
+                        value:
+                            _latest.source ==
                                 CropObservationLatestSource.original
                             ? 'Original record'
                             : 'Correction #${_latest.correctionId}',
@@ -349,8 +372,7 @@ class _AddCropObservationCorrectionScreenState
                         const _Notice(
                           key: Key('correction-archived-banner'),
                           icon: Icons.archive_outlined,
-                          text:
-                              'This Crop Cycle is archived. Its history is readable, but new corrections are not allowed.',
+                          text: 'This Crop Cycle is archived. Its history is readable, but new corrections are not allowed.',
                         ),
                       if (_lifecycleError != null)
                         _ActionNotice(
@@ -454,6 +476,13 @@ class _AddCropObservationCorrectionScreenState
                           icon: const Icon(Icons.manage_search_outlined),
                           label: const Text('Inspect Correction History'),
                         )
+                      else if (_requiresHistoryRefresh)
+                        FilledButton.icon(
+                          key: const Key('refresh-conflicted-history-button'),
+                          onPressed: _returnForConflictRefresh,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Refresh Correction History'),
+                        )
                       else
                         FilledButton.icon(
                           key: const Key('save-correction-button'),
@@ -475,7 +504,7 @@ class _AddCropObservationCorrectionScreenState
                       const SizedBox(height: 12),
                       OutlinedButton(
                         key: const Key('cancel-correction-bottom-button'),
-                        onPressed: _canEdit ? _cancel : null,
+                        onPressed: _canExitWithoutSubmitting ? _cancel : null,
                         child: const Text('Cancel'),
                       ),
                     ],
@@ -598,9 +627,8 @@ String? _reasonValidator(String? value) {
 }
 
 DateTime? _parseDate(String value) {
-  final match = RegExp(
-    r'^([0-9]{4})-([0-9]{2})-([0-9]{2})$',
-  ).firstMatch(value.trim());
+  final match = RegExp(r'^([0-9]{4})-([0-9]{2})-([0-9]{2})$')
+      .firstMatch(value.trim());
   if (match == null) return null;
   final year = int.parse(match.group(1)!);
   final month = int.parse(match.group(2)!);
