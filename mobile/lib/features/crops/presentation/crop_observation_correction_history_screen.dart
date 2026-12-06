@@ -9,7 +9,17 @@ import '../data/models/crop_cycle_archive.dart';
 import 'add_crop_observation_correction_screen.dart';
 import 'crop_observation_labels.dart';
 
-enum CropObservationCorrectionHistoryOutcome { changed, unchanged }
+class CropObservationCorrectionHistoryResult {
+  const CropObservationCorrectionHistoryResult({
+    required this.changed,
+    this.unresolvedIntent,
+  });
+
+  final bool changed;
+  final CropObservationCorrectionIntent? unresolvedIntent;
+
+  bool get requiresInspection => unresolvedIntent != null;
+}
 
 class CropObservationCorrectionHistoryScreen extends StatefulWidget {
   const CropObservationCorrectionHistoryScreen({
@@ -53,6 +63,8 @@ class _CropObservationCorrectionHistoryScreenState
   bool _archived = false;
   bool _chainChanged = false;
   bool _changed = false;
+  bool _historyAuthoritativeForMutation = false;
+  bool _correctionRouteActive = false;
   String? _initialError;
   String? _refreshError;
   String? _loadMoreError;
@@ -130,6 +142,8 @@ class _CropObservationCorrectionHistoryScreenState
       _refreshError = null;
       _loadMoreError = null;
       _archiveError = null;
+      _historyAuthoritativeForMutation = false;
+      _loadingMore = false;
       if (_original == null) {
         _loading = true;
       } else {
@@ -164,9 +178,9 @@ class _CropObservationCorrectionHistoryScreenState
         _archived = lifecycle.isArchived;
         _parentUnavailable = false;
         _chainChanged = false;
+        _historyAuthoritativeForMutation = true;
         if (_unresolvedIntent != null) {
-          _notice =
-              'Authoritative history inspection completed. It shows the current server history, but cannot prove whether the earlier idempotency key committed. Review it carefully before creating a genuinely new correction.';
+          _notice = 'Authoritative history inspection completed. It shows the current server history, but cannot prove whether the earlier idempotency key committed. Review it carefully before creating a genuinely new correction.';
           _unresolvedIntent = null;
         }
       });
@@ -179,6 +193,7 @@ class _CropObservationCorrectionHistoryScreenState
       setState(() {
         _loading = false;
         _refreshing = false;
+        _historyAuthoritativeForMutation = false;
         if (error.type == CropObservationCorrectionFailureType.notFound) {
           _parentUnavailable = true;
           _initialError = 'This Crop Cycle or Observation is unavailable.';
@@ -197,14 +212,13 @@ class _CropObservationCorrectionHistoryScreenState
       setState(() {
         _loading = false;
         _refreshing = false;
+        _historyAuthoritativeForMutation = false;
         _archiveKnown = false;
         _archiveError = error.message;
         if (_original == null) {
-          _initialError =
-              'Unable to verify the Crop Cycle and correction history. Please try again.';
+          _initialError = 'Unable to verify the Crop Cycle and correction history. Please try again.';
         } else {
-          _refreshError =
-              'Unable to verify the Crop Cycle status. Correction actions remain disabled.';
+          _refreshError = 'Unable to verify the Crop Cycle status. Correction actions remain disabled.';
         }
       });
     } on Object {
@@ -212,11 +226,12 @@ class _CropObservationCorrectionHistoryScreenState
       setState(() {
         _loading = false;
         _refreshing = false;
+        _historyAuthoritativeForMutation = false;
         if (_original == null) {
-          _initialError = 'Unable to load correction history. Please try again.';
+          _initialError =
+              'Unable to load correction history. Please try again.';
         } else {
-          _refreshError =
-              'Unable to refresh correction history. Verified records remain visible.';
+          _refreshError = 'Unable to refresh correction history. Verified records remain visible.';
         }
       });
     }
@@ -250,8 +265,7 @@ class _CropObservationCorrectionHistoryScreenState
           _loadingMore = false;
           _chainChanged = true;
           _hasMore = false;
-          _loadMoreError =
-              'The correction chain changed while pages were loading. Refresh to view one consistent authoritative snapshot.';
+          _loadMoreError = 'The correction chain changed while pages were loading. Refresh to view one consistent authoritative snapshot.';
         });
         return;
       }
@@ -312,6 +326,8 @@ class _CropObservationCorrectionHistoryScreenState
         _archived ||
         _chainChanged ||
         _unresolvedIntent != null ||
+        _correctionRouteActive ||
+        !_historyAuthoritativeForMutation ||
         !_sessionIsCurrent ||
         _routeInvalidating) {
       return;
@@ -323,40 +339,54 @@ class _CropObservationCorrectionHistoryScreenState
       limit: _pageSize,
       offset: 0,
     );
-    final result = await Navigator.of(context)
-        .push<AddCropObservationCorrectionResult>(
-          MaterialPageRoute(
-            builder: (_) => AddCropObservationCorrectionScreen(
-              cropCycleId: widget.cropCycleId,
-              observationId: widget.observationId,
-              cropLabel: widget.cropLabel,
-              history: history,
-              correctionService: widget.correctionService,
-              archiveService: widget.archiveService,
-              session: widget.session,
+    setState(() => _correctionRouteActive = true);
+    try {
+      final result = await Navigator.of(context)
+          .push<AddCropObservationCorrectionResult>(
+            MaterialPageRoute(
+              builder: (_) => AddCropObservationCorrectionScreen(
+                cropCycleId: widget.cropCycleId,
+                observationId: widget.observationId,
+                cropLabel: widget.cropLabel,
+                history: history,
+                correctionService: widget.correctionService,
+                archiveService: widget.archiveService,
+                session: widget.session,
+              ),
             ),
-          ),
-        );
-    if (!mounted || !_sessionIsCurrent || result == null) return;
-    switch (result.outcome) {
-      case AddCropObservationCorrectionOutcome.cancelled:
-        return;
-      case AddCropObservationCorrectionOutcome.confirmed:
-        setState(() {
-          _changed = true;
-          _notice =
-              'Correction saved. Refreshing authoritative history; the original record remains preserved.';
-        });
-        await _refresh();
-        return;
-      case AddCropObservationCorrectionOutcome.uncertain:
-        setState(() {
-          _unresolvedIntent = result.intent;
-          _notice =
-              'The correction may have been saved. An authoritative post-mutation inspection is required before another correction can be created.';
-        });
-        await _refresh();
-        return;
+          );
+      if (!mounted || !_sessionIsCurrent || result == null) return;
+      switch (result.outcome) {
+        case AddCropObservationCorrectionOutcome.cancelled:
+          return;
+        case AddCropObservationCorrectionOutcome.confirmed:
+          setState(() {
+            _changed = true;
+            _historyAuthoritativeForMutation = false;
+            _notice = 'Correction saved. Refreshing authoritative history; the original record remains preserved.';
+          });
+          await _refresh();
+          return;
+        case AddCropObservationCorrectionOutcome.uncertain:
+          setState(() {
+            _unresolvedIntent = result.intent;
+            _historyAuthoritativeForMutation = false;
+            _notice = 'The correction may have been saved. An authoritative post-mutation inspection is required before another correction can be created.';
+          });
+          await _refresh();
+          return;
+        case AddCropObservationCorrectionOutcome.conflict:
+          setState(() {
+            _historyAuthoritativeForMutation = false;
+            _notice = 'The correction was not created because authoritative state changed. Refreshing history before another correction is allowed.';
+          });
+          await _refresh();
+          return;
+      }
+    } finally {
+      if (mounted && _sessionIsCurrent && !_routeInvalidating) {
+        setState(() => _correctionRouteActive = false);
+      }
     }
   }
 
@@ -369,9 +399,10 @@ class _CropObservationCorrectionHistoryScreenState
       type == CropCycleArchiveFailureType.staleSession;
 
   void _close() => Navigator.of(context).pop(
-    _changed
-        ? CropObservationCorrectionHistoryOutcome.changed
-        : CropObservationCorrectionHistoryOutcome.unchanged,
+    CropObservationCorrectionHistoryResult(
+      changed: _changed,
+      unresolvedIntent: _unresolvedIntent,
+    ),
   );
 
   @override
@@ -429,6 +460,8 @@ class _CropObservationCorrectionHistoryScreenState
       !_archived &&
       !_chainChanged &&
       _unresolvedIntent == null &&
+      _historyAuthoritativeForMutation &&
+      !_correctionRouteActive &&
       !_refreshing &&
       !_routeInvalidating;
 
@@ -500,8 +533,7 @@ class _CropObservationCorrectionHistoryScreenState
             const _Banner(
               key: Key('correction-history-inspection-required'),
               icon: Icons.warning_amber_rounded,
-              text:
-                  'The correction may have been saved. Inspection is unresolved until a fresh authoritative history request succeeds.',
+              text: 'The correction may have been saved. Inspection is unresolved until a fresh authoritative history request succeeds.',
               error: true,
             ),
             const SizedBox(height: 12),
@@ -510,8 +542,7 @@ class _CropObservationCorrectionHistoryScreenState
             const _Banner(
               key: Key('correction-history-archived'),
               icon: Icons.archive_outlined,
-              text:
-                  'This Crop Cycle is archived. Observation history remains readable, but corrections are read-only.',
+              text: 'This Crop Cycle is archived. Observation history remains readable, but corrections are read-only.',
             ),
             const SizedBox(height: 12),
           ],
@@ -520,7 +551,11 @@ class _CropObservationCorrectionHistoryScreenState
             const SizedBox(height: 12),
           ],
           if (_refreshError != null) ...[
-            _ErrorBanner(text: _refreshError!, onRetry: _refresh),
+            _ErrorBanner(
+              key: const Key('correction-history-refresh-error'),
+              text: _refreshError!,
+              onRetry: _refresh,
+            ),
             const SizedBox(height: 12),
           ],
           _SnapshotCard(
@@ -686,15 +721,14 @@ class _CorrectionCard extends StatelessWidget {
                 'Correction $version',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
-              Chip(
-                label: Text(isLatest ? 'Current latest' : 'Historical'),
-              ),
+              Chip(label: Text(isLatest ? 'Current latest' : 'Historical')),
             ],
           ),
           _Value(label: 'Correction ID', value: '${correction.id}'),
           _Value(
             label: 'Supersedes correction',
-            value: correction.supersedesCorrectionId?.toString() ??
+            value:
+                correction.supersedesCorrectionId?.toString() ??
                 'Original Observation',
           ),
           _Value(
