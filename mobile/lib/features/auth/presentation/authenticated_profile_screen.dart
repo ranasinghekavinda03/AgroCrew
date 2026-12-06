@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../crops/data/crop_cycle_service.dart';
+import '../../crops/data/crop_cycle_archive_service.dart';
+import '../../crops/data/crop_observation_correction_service.dart';
 import '../../crops/data/crop_observation_service.dart';
 import '../../crops/presentation/my_crop_cycles_screen.dart';
 import '../../farms/data/farm_service.dart';
@@ -41,6 +43,8 @@ class _AuthenticatedProfileScreenState
   late final FarmService _farmService;
   late final CropCycleService _cropCycleService;
   late final CropObservationService _cropObservationService;
+  late final CropObservationCorrectionService _cropObservationCorrectionService;
+  late final CropCycleArchiveService _cropCycleArchiveService;
 
   @override
   void initState() {
@@ -58,6 +62,16 @@ class _AuthenticatedProfileScreenState
       authService: widget.authService,
     );
     _cropObservationService = CropObservationService(
+      apiClient: _featureApiClient,
+      session: widget.session,
+      authService: widget.authService,
+    );
+    _cropObservationCorrectionService = CropObservationCorrectionService(
+      apiClient: _featureApiClient,
+      session: widget.session,
+      authService: widget.authService,
+    );
+    _cropCycleArchiveService = CropCycleArchiveService(
       apiClient: _featureApiClient,
       session: widget.session,
       authService: widget.authService,
@@ -219,6 +233,10 @@ class _AuthenticatedProfileScreenState
                                           cropCycleService: _cropCycleService,
                                           cropObservationService:
                                               _cropObservationService,
+                                          cropObservationCorrectionService:
+                                              _cropObservationCorrectionService,
+                                          cropCycleArchiveService:
+                                              _cropCycleArchiveService,
                                           farmService: _farmService,
                                           session: widget.session,
                                         ),
