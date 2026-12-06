@@ -48,6 +48,7 @@ class _CropObservationDetailsScreenState
   CropObservationCorrectionHistory? _history;
   bool _historyLoading = false;
   String? _historyError;
+  CropObservationCorrectionIntent? _pendingUnresolvedIntent;
 
   @override
   void initState() {
@@ -100,6 +101,7 @@ class _CropObservationDetailsScreenState
         _history = null;
         _historyLoading = false;
         _historyError = null;
+        _pendingUnresolvedIntent = null;
       });
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -230,7 +232,7 @@ class _CropObservationDetailsScreenState
       return;
     }
     final result = await Navigator.of(context)
-        .push<CropObservationCorrectionHistoryOutcome>(
+        .push<CropObservationCorrectionHistoryResult>(
           MaterialPageRoute(
             builder: (_) => CropObservationCorrectionHistoryScreen(
               cropCycleId: widget.cropCycleId,
@@ -239,11 +241,15 @@ class _CropObservationDetailsScreenState
               correctionService: correctionService,
               archiveService: archiveService,
               session: widget.session,
+              initialUncertainIntent: _pendingUnresolvedIntent,
             ),
           ),
         );
     if (!mounted || !_sessionIsCurrent) return;
-    if (result == CropObservationCorrectionHistoryOutcome.changed) {
+    if (result == null) return;
+    setState(() => _pendingUnresolvedIntent = result.unresolvedIntent);
+    if (result.requiresInspection) return;
+    if (result.changed) {
       await _load();
     } else {
       await _loadCorrectionHistory();
@@ -374,6 +380,20 @@ class _CropObservationDetailsScreenState
           ),
           const SizedBox(height: 12),
           if (widget.correctionService != null) ...[
+            if (_pendingUnresolvedIntent != null) ...[
+              Material(
+                key: const Key('observation-details-inspection-required'),
+                color: Theme.of(context).colorScheme.errorContainer,
+                borderRadius: BorderRadius.circular(12),
+                child: const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text(
+                    'A correction may have been saved, but authoritative inspection is still unresolved. Reopen Correction History and complete a fresh inspection before creating another correction.',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
             _correctionAwareSection(),
             const SizedBox(height: 12),
           ],
