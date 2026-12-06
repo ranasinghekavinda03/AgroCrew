@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../../auth/data/auth_session.dart';
+import '../data/crop_cycle_archive_service.dart';
+import '../data/crop_observation_correction_service.dart';
 import '../data/crop_observation_service.dart';
 import '../data/models/crop_observation.dart';
+import '../data/models/crop_observation_correction.dart';
+import 'crop_observation_correction_history_screen.dart';
 import 'crop_observation_labels.dart';
 
 class CropObservationDetailsScreen extends StatefulWidget {
@@ -13,6 +17,8 @@ class CropObservationDetailsScreen extends StatefulWidget {
     required this.cropLabel,
     required this.observationService,
     required this.session,
+    this.correctionService,
+    this.archiveService,
   });
 
   final int cropCycleId;
@@ -20,6 +26,8 @@ class CropObservationDetailsScreen extends StatefulWidget {
   final String cropLabel;
   final CropObservationService observationService;
   final AuthSession session;
+  final CropObservationCorrectionService? correctionService;
+  final CropCycleArchiveService? archiveService;
 
   @override
   State<CropObservationDetailsScreen> createState() =>
@@ -30,12 +38,16 @@ class _CropObservationDetailsScreenState
     extends State<CropObservationDetailsScreen> {
   late final int _sessionGeneration;
   int _requestSerial = 0;
+  int _historyRequestSerial = 0;
   CropObservation? _observation;
   bool _loading = true;
   bool _refreshing = false;
   bool _routeInvalidating = false;
   bool _unavailable = false;
   String? _error;
+  CropObservationCorrectionHistory? _history;
+  bool _historyLoading = false;
+  String? _historyError;
 
   @override
   void initState() {
@@ -56,6 +68,7 @@ class _CropObservationDetailsScreenState
   @override
   void dispose() {
     _requestSerial += 1;
+    _historyRequestSerial += 1;
     widget.session.removeListener(_sessionChanged);
     super.dispose();
   }
@@ -77,12 +90,16 @@ class _CropObservationDetailsScreenState
     if (_routeInvalidating) return;
     _routeInvalidating = true;
     _requestSerial += 1;
+    _historyRequestSerial += 1;
     if (mounted) {
       setState(() {
         _observation = null;
         _loading = true;
         _refreshing = false;
         _error = null;
+        _history = null;
+        _historyLoading = false;
+        _historyError = null;
       });
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -118,6 +135,7 @@ class _CropObservationDetailsScreenState
         _refreshing = false;
         _unavailable = false;
       });
+      _loadCorrectionHistory();
     } on CropObservationException catch (error) {
       if (!_accept(serial)) return;
       if (error.type == CropObservationFailureType.unauthorized ||
@@ -144,6 +162,91 @@ class _CropObservationDetailsScreenState
         _refreshing = false;
         _error = 'Unable to load this observation. Please try again.';
       });
+    }
+  }
+
+  Future<void> _loadCorrectionHistory() async {
+    final service = widget.correctionService;
+    if (service == null || _routeInvalidating || !_sessionIsCurrent) return;
+    final serial = ++_historyRequestSerial;
+    setState(() {
+      _historyLoading = true;
+      _historyError = null;
+    });
+    try {
+      final history = await service.getCorrectionHistory(
+        widget.cropCycleId,
+        widget.observationId,
+        limit: 20,
+        offset: 0,
+      );
+      if (!mounted ||
+          serial != _historyRequestSerial ||
+          _routeInvalidating ||
+          !_sessionIsCurrent) {
+        return;
+      }
+      setState(() {
+        _history = history;
+        _historyLoading = false;
+      });
+    } on CropObservationCorrectionException catch (error) {
+      if (!mounted ||
+          serial != _historyRequestSerial ||
+          _routeInvalidating ||
+          !_sessionIsCurrent) {
+        return;
+      }
+      if (error.type == CropObservationCorrectionFailureType.unauthorized ||
+          error.type == CropObservationCorrectionFailureType.staleSession) {
+        _invalidateProtectedRoute();
+        return;
+      }
+      setState(() {
+        _historyLoading = false;
+        _historyError = error.message;
+      });
+    } on Object {
+      if (!mounted ||
+          serial != _historyRequestSerial ||
+          _routeInvalidating ||
+          !_sessionIsCurrent) {
+        return;
+      }
+      setState(() {
+        _historyLoading = false;
+        _historyError = 'Unable to load authoritative correction history. The original record remains visible, but is not being claimed as the current latest representation.';
+      });
+    }
+  }
+
+  Future<void> _openCorrectionHistory() async {
+    final correctionService = widget.correctionService;
+    final archiveService = widget.archiveService;
+    if (correctionService == null ||
+        archiveService == null ||
+        !_sessionIsCurrent ||
+        _routeInvalidating) {
+      return;
+    }
+    final result = await Navigator.of(context)
+        .push<CropObservationCorrectionHistoryOutcome>(
+          MaterialPageRoute(
+            builder: (_) => CropObservationCorrectionHistoryScreen(
+              cropCycleId: widget.cropCycleId,
+              observationId: widget.observationId,
+              cropLabel: widget.cropLabel,
+              correctionService: correctionService,
+              archiveService: archiveService,
+              session: widget.session,
+            ),
+          ),
+        );
+    if (!mounted || !_sessionIsCurrent) return;
+    if (result == CropObservationCorrectionHistoryOutcome.changed) {
+      await _load();
+    } else {
+      await _loadCorrectionHistory();
     }
   }
 
@@ -257,7 +360,7 @@ class _CropObservationDetailsScreenState
           ],
           const SizedBox(height: 12),
           _Section(
-            title: 'Observation',
+            title: 'Original Observation',
             children: [
               _Detail(
                 label: 'Category',
@@ -270,6 +373,10 @@ class _CropObservationDetailsScreenState
             ],
           ),
           const SizedBox(height: 12),
+          if (widget.correctionService != null) ...[
+            _correctionAwareSection(),
+            const SizedBox(height: 12),
+          ],
           _Section(
             title: 'Complete notes',
             children: [_Detail(label: 'Notes', value: observation.notes)],
@@ -291,6 +398,15 @@ class _CropObservationDetailsScreenState
             ],
           ),
           const SizedBox(height: 20),
+          if (widget.correctionService != null && widget.archiveService != null)
+            FilledButton.icon(
+              key: const Key('open-correction-history-button'),
+              onPressed: _historyLoading ? null : _openCorrectionHistory,
+              icon: const Icon(Icons.history_outlined),
+              label: const Text('Correction History'),
+            ),
+          if (widget.correctionService != null && widget.archiveService != null)
+            const SizedBox(height: 12),
           OutlinedButton.icon(
             key: const Key('observation-details-back'),
             onPressed: () => Navigator.of(context).pop(),
@@ -299,6 +415,70 @@ class _CropObservationDetailsScreenState
           ),
         ],
       ),
+    );
+  }
+
+  Widget _correctionAwareSection() {
+    if (_historyLoading && _history == null) {
+      return const _Section(
+        title: 'Latest authoritative representation',
+        children: [
+          LinearProgressIndicator(),
+          SizedBox(height: 12),
+          Text('Loading correction history...'),
+        ],
+      );
+    }
+    final history = _history;
+    if (history == null) {
+      return _Section(
+        title: 'Latest authoritative representation',
+        children: [
+          Text(
+            _historyError ??
+                'The latest authoritative representation is unavailable.',
+          ),
+          const SizedBox(height: 8),
+          TextButton(
+            key: const Key('observation-history-retry'),
+            onPressed: _loadCorrectionHistory,
+            child: const Text('Retry'),
+          ),
+        ],
+      );
+    }
+    final latest = history.latest;
+    return _Section(
+      title: 'Latest authoritative representation',
+      children: [
+        if (_historyLoading) const LinearProgressIndicator(),
+        _Detail(
+          label: 'Source',
+          value: latest.source == CropObservationLatestSource.original
+              ? 'Original record'
+              : 'Correction #${latest.correctionId}',
+        ),
+        _Detail(
+          label: 'Category',
+          value: cropObservationCategoryLabel(latest.category),
+        ),
+        _Detail(
+          label: 'Observation date',
+          value: _formatDate(latest.observationDate),
+        ),
+        _Detail(label: 'Notes', value: latest.notes),
+        _Detail(
+          label: 'Representation created (UTC)',
+          value: _formatTimestamp(latest.createdAt),
+        ),
+        if (_historyError != null) ...[
+          Text(_historyError!),
+          TextButton(
+            onPressed: _loadCorrectionHistory,
+            child: const Text('Retry'),
+          ),
+        ],
+      ],
     );
   }
 }
