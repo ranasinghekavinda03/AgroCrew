@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../auth/data/auth_session.dart';
 import '../data/crop_cycle_service.dart';
+import '../data/crop_cycle_archive_service.dart';
+import '../data/crop_observation_correction_service.dart';
 import '../data/crop_observation_service.dart';
 import '../data/models/crop_cycle.dart';
 import 'edit_crop_cycle_screen.dart';
@@ -16,6 +18,8 @@ class CropCycleDetailsScreen extends StatefulWidget {
     required this.session,
     required this.cropCycleId,
     this.cropObservationService,
+    this.cropObservationCorrectionService,
+    this.cropCycleArchiveService,
     this.knownFarmId,
     this.knownFarmName,
   });
@@ -24,6 +28,8 @@ class CropCycleDetailsScreen extends StatefulWidget {
   final AuthSession session;
   final int cropCycleId;
   final CropObservationService? cropObservationService;
+  final CropObservationCorrectionService? cropObservationCorrectionService;
+  final CropCycleArchiveService? cropCycleArchiveService;
   final int? knownFarmId;
   final String? knownFarmName;
 
@@ -232,6 +238,8 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
           cropCycleId: crop.id,
           cropLabel: crop.cropType,
           observationService: service,
+          correctionService: widget.cropObservationCorrectionService,
+          archiveService: widget.cropCycleArchiveService,
           session: widget.session,
         ),
       ),

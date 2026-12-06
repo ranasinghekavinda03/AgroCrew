@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../../auth/data/auth_session.dart';
 import '../data/crop_observation_service.dart';
+import '../data/crop_cycle_archive_service.dart';
+import '../data/crop_observation_correction_service.dart';
 import '../data/models/crop_observation.dart';
 import 'add_crop_observation_screen.dart';
 import 'crop_observation_details_screen.dart';
@@ -16,12 +18,16 @@ class CropObservationsScreen extends StatefulWidget {
     required this.observationService,
     required this.session,
     this.cropLabel,
+    this.correctionService,
+    this.archiveService,
   });
 
   final int cropCycleId;
   final String? cropLabel;
   final CropObservationService observationService;
   final AuthSession session;
+  final CropObservationCorrectionService? correctionService;
+  final CropCycleArchiveService? archiveService;
 
   @override
   State<CropObservationsScreen> createState() => _CropObservationsScreenState();
@@ -323,6 +329,8 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
           observationId: observation.id,
           cropLabel: _parentLabel,
           observationService: widget.observationService,
+          correctionService: widget.correctionService,
+          archiveService: widget.archiveService,
           session: widget.session,
         ),
       ),
@@ -448,6 +456,10 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
               onRetry: () => _loadFirstPage(refresh: true),
             ),
           ],
+          if (widget.correctionService != null) ...[
+            const SizedBox(height: 12),
+            const _TimelineContractNotice(),
+          ],
           const SizedBox(height: 12),
           if (_observations.isEmpty)
             Card(
@@ -518,6 +530,11 @@ class _ObservationCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text(
+              'Original record preview',
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
+            const SizedBox(height: 8),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -553,6 +570,23 @@ class _ObservationCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    ),
+  );
+}
+
+class _TimelineContractNotice extends StatelessWidget {
+  const _TimelineContractNotice();
+
+  @override
+  Widget build(BuildContext context) => Material(
+    key: const Key('observation-timeline-original-preview-notice'),
+    color: Theme.of(context).colorScheme.secondaryContainer,
+    borderRadius: BorderRadius.circular(12),
+    child: const Padding(
+      padding: EdgeInsets.all(16),
+      child: Text(
+        'Timeline cards preview the original recorded values and keep the backend\'s original ordering. Open Observation Details for the latest authoritative corrected representation.',
       ),
     ),
   );
