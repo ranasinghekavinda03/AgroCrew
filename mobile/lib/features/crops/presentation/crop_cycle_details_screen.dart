@@ -6,10 +6,18 @@ import '../data/crop_cycle_archive_service.dart';
 import '../data/crop_observation_correction_service.dart';
 import '../data/crop_observation_service.dart';
 import '../data/models/crop_cycle.dart';
+import '../data/models/crop_cycle_archive.dart';
 import 'edit_crop_cycle_screen.dart';
 import 'crop_observations_screen.dart';
 
-enum CropCycleDetailsResult { updated, deleted, unavailable, uncertain }
+enum CropCycleDetailsResult {
+  archived,
+  restored,
+  updated,
+  deleted,
+  unavailable,
+  uncertain,
+}
 
 class CropCycleDetailsScreen extends StatefulWidget {
   const CropCycleDetailsScreen({
@@ -41,12 +49,14 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
   late final int _sessionGeneration;
   int _requestSerial = 0;
   CropCycle? _crop;
+  CropCycleArchiveSnapshot? _lifecycle;
   CropCycleFailureType? _errorType;
   String? _error;
   bool _loading = true;
   bool _refreshing = false;
   bool _routeInvalidating = false;
   bool _deleting = false;
+  bool _lifecycleMutationPending = false;
   bool _inspectionRequired = false;
   bool _returningResult = false;
   String? _mutationError;
@@ -95,6 +105,7 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
         _loading = true;
         _refreshing = false;
         _deleting = false;
+        _lifecycleMutationPending = false;
         _inspectionRequired = false;
         _mutationError = null;
       });
@@ -118,6 +129,7 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
   Future<void> _load() async {
     if (_routeInvalidating ||
         _deleting ||
+        _lifecycleMutationPending ||
         !_sessionIsCurrent ||
         widget.cropCycleId <= 0) {
       return;
@@ -133,16 +145,44 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
       }
     });
     try {
-      final crop = await widget.cropCycleService.getCropCycle(
-        widget.cropCycleId,
-      );
+      final archiveService = widget.cropCycleArchiveService;
+      final lifecycle = archiveService == null
+          ? null
+          : await archiveService.getLifecycleSnapshot(widget.cropCycleId);
+      final crop =
+          lifecycle?.cropCycle ??
+          await widget.cropCycleService.getCropCycle(widget.cropCycleId);
       if (!_acceptResult(serial)) return;
       setState(() {
         _crop = crop;
+        _lifecycle = lifecycle;
         _loading = false;
         _refreshing = false;
         _inspectionRequired = false;
         _mutationError = null;
+      });
+    } on CropCycleArchiveException catch (error) {
+      if (!_acceptResult(serial)) return;
+      if (error.type == CropCycleArchiveFailureType.unauthorized ||
+          error.type == CropCycleArchiveFailureType.staleSession) {
+        _invalidateProtectedRoute();
+        return;
+      }
+      setState(() {
+        if (error.type == CropCycleArchiveFailureType.notFound) {
+          _crop = null;
+          _lifecycle = null;
+          _pendingResult = CropCycleDetailsResult.unavailable;
+        }
+        _loading = false;
+        _refreshing = false;
+        _inspectionRequired = true;
+        _errorType = error.type == CropCycleArchiveFailureType.notFound
+            ? CropCycleFailureType.notFound
+            : CropCycleFailureType.server;
+        _error = error.type == CropCycleArchiveFailureType.notFound
+            ? 'This crop cycle is unavailable.'
+            : error.message;
       });
     } on CropCycleException catch (error) {
       if (!_acceptResult(serial)) return;
@@ -179,6 +219,8 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
     final crop = _crop;
     if (crop == null ||
         _deleting ||
+        _lifecycleMutationPending ||
+        (_lifecycle?.isArchived ?? false) ||
         _inspectionRequired ||
         _routeInvalidating ||
         !_sessionIsCurrent) {
@@ -229,6 +271,7 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
         _routeInvalidating ||
         !_sessionIsCurrent ||
         _deleting ||
+        _lifecycleMutationPending ||
         _inspectionRequired) {
       return;
     }
@@ -246,10 +289,134 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
     );
   }
 
+  Future<void> _confirmLifecycleChange() async {
+    final snapshot = _lifecycle;
+    final service = widget.cropCycleArchiveService;
+    if (snapshot == null ||
+        service == null ||
+        _lifecycleMutationPending ||
+        _deleting ||
+        _refreshing ||
+        _inspectionRequired ||
+        _routeInvalidating ||
+        !_sessionIsCurrent) {
+      return;
+    }
+    final restoring = snapshot.isArchived;
+    final intent = restoring
+        ? CropCycleArchiveIntent.restore(snapshot)
+        : CropCycleArchiveIntent.archive(snapshot);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: Text(restoring ? 'Restore Crop Cycle?' : 'Archive Crop Cycle?'),
+        content: Text(
+          restoring
+              ? 'This moves the CropCycle back to Active. Editing and new observations can resume after restoration. Its status stays ${snapshot.cropCycle.status.name}.'
+              : 'This moves the CropCycle to Archived. Existing observations and correction history are preserved, the record becomes read-only, and it can be restored later. Its status stays ${snapshot.cropCycle.status.name}.',
+        ),
+        actions: [
+          TextButton(
+            key: Key(
+              restoring
+                  ? 'restore-crop-cycle-cancel'
+                  : 'archive-crop-cycle-cancel',
+            ),
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: Key(
+              restoring
+                  ? 'restore-crop-cycle-confirm'
+                  : 'archive-crop-cycle-confirm',
+            ),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(restoring ? 'Restore' : 'Archive'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true ||
+        !mounted ||
+        _lifecycleMutationPending ||
+        !_sessionIsCurrent ||
+        _routeInvalidating) {
+      return;
+    }
+    setState(() {
+      _lifecycleMutationPending = true;
+      _mutationError = null;
+    });
+    // A GET started before this boundary cannot inspect this mutation.
+    _requestSerial += 1;
+    try {
+      final result = restoring
+          ? await service.restoreCropCycle(intent)
+          : await service.archiveCropCycle(intent);
+      if (!mounted || !_sessionIsCurrent || _routeInvalidating) return;
+      setState(() {
+        _lifecycleMutationPending = false;
+        _lifecycle = result;
+        _crop = result.cropCycle;
+        _pendingResult = restoring
+            ? CropCycleDetailsResult.restored
+            : CropCycleDetailsResult.archived;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            restoring
+                ? 'Crop cycle restored successfully.'
+                : 'Crop cycle archived successfully.',
+          ),
+        ),
+      );
+    } on CropCycleArchiveException catch (error) {
+      if (!mounted || !_sessionIsCurrent || _routeInvalidating) return;
+      if (error.type == CropCycleArchiveFailureType.unauthorized ||
+          error.type == CropCycleArchiveFailureType.staleSession) {
+        _invalidateProtectedRoute();
+        return;
+      }
+      setState(() {
+        _lifecycleMutationPending = false;
+        if (error.type == CropCycleArchiveFailureType.ambiguousMutation) {
+          _inspectionRequired = true;
+          _pendingResult = CropCycleDetailsResult.uncertain;
+          _mutationError = 'The archive state may have changed. Inspect CropCycle State before trying another lifecycle action.';
+        } else if (error.type == CropCycleArchiveFailureType.conflict) {
+          _inspectionRequired = true;
+          _pendingResult = CropCycleDetailsResult.uncertain;
+          _mutationError = 'The CropCycle state or version changed. Refresh authoritative lifecycle state before trying again.';
+        } else if (error.type == CropCycleArchiveFailureType.notFound) {
+          _crop = null;
+          _lifecycle = null;
+          _pendingResult = CropCycleDetailsResult.unavailable;
+          _errorType = CropCycleFailureType.notFound;
+          _error = 'This crop cycle is unavailable.';
+        } else {
+          _mutationError = error.message;
+        }
+      });
+    } on Object {
+      if (!mounted || !_sessionIsCurrent || _routeInvalidating) return;
+      setState(() {
+        _lifecycleMutationPending = false;
+        _inspectionRequired = true;
+        _pendingResult = CropCycleDetailsResult.uncertain;
+        _mutationError = 'The archive state may have changed. Inspect CropCycle State before trying another lifecycle action.';
+      });
+    }
+  }
+
   Future<void> _confirmDelete() async {
     final crop = _crop;
     if (crop == null ||
         _deleting ||
+        _lifecycleMutationPending ||
+        (_lifecycle?.isArchived ?? false) ||
         _inspectionRequired ||
         _refreshing ||
         _routeInvalidating ||
@@ -344,9 +511,15 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
 
   @override
   Widget build(BuildContext context) => PopScope(
-    canPop: !_deleting && (_pendingResult == null || _returningResult),
+    canPop:
+        !_deleting &&
+        !_lifecycleMutationPending &&
+        (_pendingResult == null || _returningResult),
     onPopInvokedWithResult: (didPop, result) {
-      if (!didPop && !_deleting && _pendingResult != null) {
+      if (!didPop &&
+          !_deleting &&
+          !_lifecycleMutationPending &&
+          _pendingResult != null) {
         _returnWithResult(_pendingResult!);
       }
     },
@@ -358,7 +531,10 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
             key: const Key('crop-cycle-details-refresh'),
             tooltip: 'Refresh crop cycle details',
             onPressed:
-                _routeInvalidating || widget.cropCycleId <= 0 || _deleting
+                _routeInvalidating ||
+                    widget.cropCycleId <= 0 ||
+                    _deleting ||
+                    _lifecycleMutationPending
                 ? null
                 : _load,
             icon: _refreshing
@@ -521,6 +697,38 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
               ),
             ),
           ],
+          if (_lifecycle != null) ...[
+            const SizedBox(height: 12),
+            _SectionCard(
+              title: 'Lifecycle',
+              children: [
+                _DetailRow(
+                  label: 'Archive state',
+                  value: _lifecycle!.isArchived ? 'Archived' : 'Active',
+                ),
+                _DetailRow(label: 'Version', value: '${_lifecycle!.version}'),
+                if (_lifecycle!.archivedAt != null)
+                  _DetailRow(
+                    label: 'Archived (UTC)',
+                    value: _formatTimestamp(_lifecycle!.archivedAt!),
+                  ),
+              ],
+            ),
+            if (_lifecycle!.isArchived) ...[
+              const SizedBox(height: 12),
+              Material(
+                key: const Key('archived-crop-cycle-read-only'),
+                color: Theme.of(context).colorScheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(12),
+                child: const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text(
+                    'This CropCycle is archived and read-only. Existing observation and correction history remains available.',
+                  ),
+                ),
+              ),
+            ],
+          ],
           const SizedBox(height: 12),
           _SectionCard(
             title: 'Crop information',
@@ -577,7 +785,7 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
               key: const Key('inspect-after-delete-button'),
               onPressed: _refreshing ? null : _load,
               icon: const Icon(Icons.manage_search_outlined),
-              label: const Text('Retry Authoritative Details'),
+              label: const Text('Inspect CropCycle State'),
             ),
             const SizedBox(height: 12),
             OutlinedButton.icon(
@@ -597,28 +805,59 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
               ),
               const SizedBox(height: 12),
             ],
-            FilledButton.icon(
-              key: const Key('edit-crop-cycle-button'),
-              onPressed: _deleting || _refreshing ? null : _edit,
-              icon: const Icon(Icons.edit_outlined),
-              label: const Text('Edit Crop Cycle'),
-            ),
-            const SizedBox(height: 12),
-            OutlinedButton.icon(
-              key: const Key('delete-crop-cycle-button'),
-              onPressed: _deleting || _refreshing ? null : _confirmDelete,
-              style: OutlinedButton.styleFrom(
-                foregroundColor: Theme.of(context).colorScheme.error,
-                side: BorderSide(color: Theme.of(context).colorScheme.error),
+            if (!(_lifecycle?.isArchived ?? false)) ...[
+              FilledButton.icon(
+                key: const Key('edit-crop-cycle-button'),
+                onPressed: _deleting || _refreshing ? null : _edit,
+                icon: const Icon(Icons.edit_outlined),
+                label: const Text('Edit Crop Cycle'),
               ),
-              icon: _deleting
-                  ? const SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.delete_outline),
-              label: Text(_deleting ? 'Deleting...' : 'Delete Crop Cycle'),
-            ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                key: const Key('delete-crop-cycle-button'),
+                onPressed: _deleting || _refreshing ? null : _confirmDelete,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.error,
+                  side: BorderSide(color: Theme.of(context).colorScheme.error),
+                ),
+                icon: _deleting
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.delete_outline),
+                label: Text(_deleting ? 'Deleting...' : 'Delete Crop Cycle'),
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (_lifecycle != null)
+              FilledButton.tonalIcon(
+                key: Key(
+                  _lifecycle!.isArchived
+                      ? 'restore-crop-cycle-button'
+                      : 'archive-crop-cycle-button',
+                ),
+                onPressed: _deleting || _refreshing || _lifecycleMutationPending
+                    ? null
+                    : _confirmLifecycleChange,
+                icon: _lifecycleMutationPending
+                    ? const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Icon(
+                        _lifecycle!.isArchived
+                            ? Icons.unarchive_outlined
+                            : Icons.archive_outlined,
+                      ),
+                label: Text(
+                  _lifecycleMutationPending
+                      ? 'Saving...'
+                      : _lifecycle!.isArchived
+                      ? 'Restore Crop Cycle'
+                      : 'Archive Crop Cycle',
+                ),
+              ),
           ],
         ],
       ),
