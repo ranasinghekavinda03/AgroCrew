@@ -48,6 +48,10 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
   bool _hasMore = false;
   bool _routeInvalidating = false;
   bool _parentUnavailable = false;
+  bool _archiveStateVerified = false;
+  bool _parentArchived = false;
+  bool _archiveStateLoading = false;
+  String? _archiveStateError;
   String? _initialError;
   String? _refreshError;
   String? _loadMoreError;
@@ -67,6 +71,7 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
       _invalidateProtectedRoute();
     } else {
       _loadFirstPage();
+      _loadArchiveState();
     }
   }
 
@@ -105,6 +110,10 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
         _pendingCreationOutcome = null;
         _postCreationRequestBoundary = null;
         _inspectionMessage = null;
+        _archiveStateVerified = false;
+        _parentArchived = false;
+        _archiveStateLoading = false;
+        _archiveStateError = null;
       });
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -212,6 +221,58 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
     }
   }
 
+  Future<void> _loadArchiveState() async {
+    final service = widget.archiveService;
+    if (service == null) {
+      if (mounted) setState(() => _archiveStateVerified = true);
+      return;
+    }
+    if (_routeInvalidating || !_sessionIsCurrent || _archiveStateLoading) {
+      return;
+    }
+    final generation = _sessionGeneration;
+    setState(() {
+      _archiveStateLoading = true;
+      _archiveStateError = null;
+    });
+    try {
+      final snapshot = await service.getLifecycleSnapshot(widget.cropCycleId);
+      if (!mounted ||
+          _routeInvalidating ||
+          !widget.session.isCurrentGeneration(generation)) {
+        return;
+      }
+      setState(() {
+        _archiveStateLoading = false;
+        _archiveStateVerified = true;
+        _parentArchived = snapshot.isArchived;
+      });
+    } on CropCycleArchiveException catch (error) {
+      if (!mounted ||
+          _routeInvalidating ||
+          !widget.session.isCurrentGeneration(generation)) {
+        return;
+      }
+      if (error.type == CropCycleArchiveFailureType.unauthorized ||
+          error.type == CropCycleArchiveFailureType.staleSession) {
+        _invalidateProtectedRoute();
+        return;
+      }
+      setState(() {
+        _archiveStateLoading = false;
+        _archiveStateVerified = false;
+        _archiveStateError = error.message;
+      });
+    }
+  }
+
+  Future<void> _refreshAll() async {
+    await Future.wait<void>([
+      _loadFirstPage(refresh: true),
+      _loadArchiveState(),
+    ]);
+  }
+
   Future<void> _runDeferredRefresh() async {
     if (!_refreshAfterFirstPage || !mounted || !_sessionIsCurrent) return;
     _refreshAfterFirstPage = false;
@@ -278,6 +339,8 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
     if (!_sessionIsCurrent ||
         _routeInvalidating ||
         _parentUnavailable ||
+        !_archiveStateVerified ||
+        _parentArchived ||
         _uncertainInspectionRequired) {
       return;
     }
@@ -358,7 +421,7 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
           tooltip: 'Refresh observations',
           onPressed: _firstPageActive || _parentUnavailable
               ? null
-              : () => _loadFirstPage(refresh: true),
+              : _refreshAll,
           icon: _refreshing
               ? const SizedBox.square(
                   dimension: 20,
@@ -368,7 +431,9 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
         ),
       ],
     ),
-    floatingActionButton: _parentUnavailable
+    floatingActionButton: _parentUnavailable ||
+            !_archiveStateVerified ||
+            _parentArchived
         ? null
         : FloatingActionButton.extended(
             key: const Key('add-observation-button'),
@@ -429,13 +494,40 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
       );
     }
     return RefreshIndicator(
-      onRefresh: () => _loadFirstPage(refresh: true),
+      onRefresh: _refreshAll,
       child: ListView(
         key: const Key('observations-content'),
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 104),
         children: [
           Text(_parentLabel, style: Theme.of(context).textTheme.titleMedium),
+          if (_parentArchived) ...[
+            const SizedBox(height: 12),
+            Material(
+              key: const Key('archived-observations-read-only'),
+              color: Theme.of(context).colorScheme.secondaryContainer,
+              borderRadius: BorderRadius.circular(12),
+              child: const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text(
+                  'This CropCycle is archived. Its observation timeline is readable, but new observations are disabled until restoration.',
+                ),
+              ),
+            ),
+          ],
+          if (_archiveStateLoading) ...[
+            const SizedBox(height: 8),
+            const LinearProgressIndicator(
+              key: Key('observation-archive-state-loading'),
+            ),
+          ],
+          if (_archiveStateError != null) ...[
+            const SizedBox(height: 12),
+            _InlineError(
+              message: 'Archive state could not be verified. New observations remain disabled. ${_archiveStateError!}',
+              onRetry: _loadArchiveState,
+            ),
+          ],
           if (_refreshing) ...[
             const SizedBox(height: 8),
             const LinearProgressIndicator(key: Key('observations-refreshing')),
@@ -474,7 +566,9 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
                     const SizedBox(height: 16),
                     FilledButton.icon(
                       key: const Key('empty-add-observation-button'),
-                      onPressed: _uncertainInspectionRequired
+                      onPressed: _uncertainInspectionRequired ||
+                              !_archiveStateVerified ||
+                              _parentArchived
                           ? null
                           : _addObservation,
                       icon: const Icon(Icons.add),
