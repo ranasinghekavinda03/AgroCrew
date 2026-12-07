@@ -9,6 +9,7 @@ import '../data/crop_cycle_archive_service.dart';
 import '../data/crop_observation_correction_service.dart';
 import '../data/crop_observation_service.dart';
 import '../data/models/crop_cycle.dart';
+import '../data/models/crop_cycle_archive.dart';
 import 'add_crop_cycle_screen.dart';
 import 'crop_cycle_details_screen.dart';
 
@@ -37,6 +38,7 @@ class MyCropCyclesScreen extends StatefulWidget {
 class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
   static const _pageSize = 20;
   final List<CropCycle> _crops = [];
+  final Map<int, CropCycleArchiveSnapshot> _lifecycle = {};
   final Map<int, String> _farmNames = {};
 
   late final int _sessionGeneration;
@@ -47,7 +49,9 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
   bool _refreshAfterFirstPage = false;
   Completer<void>? _deferredFirstPageRefresh;
   int? _firstPageRequestFarmId;
+  bool? _firstPageRequestArchived;
   int? _selectedFarmId;
+  bool _showArchived = false;
   int _nextOffset = 0;
   int _farmNextOffset = 0;
   bool _initialLoading = true;
@@ -130,10 +134,11 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
     });
   }
 
-  bool _acceptCropResult(int serial, int? farmId) =>
+  bool _acceptCropResult(int serial, int? farmId, bool archived) =>
       mounted &&
       serial == _cropRequestSerial &&
       farmId == _selectedFarmId &&
+      archived == _showArchived &&
       !_routeInvalidating &&
       _sessionIsCurrent;
 
@@ -143,14 +148,59 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
       !_routeInvalidating &&
       _sessionIsCurrent;
 
+  Future<_CropListPage> _listCropCycles({
+    required bool archived,
+    required int offset,
+    int? farmId,
+  }) async {
+    try {
+      final archiveService = widget.cropCycleArchiveService;
+      if (archiveService != null) {
+        final snapshots = await archiveService.listByArchiveState(
+          archived: archived,
+          farmId: farmId,
+          limit: _pageSize,
+          offset: offset,
+        );
+        return _CropListPage(snapshots: snapshots, offset: offset);
+      }
+      final page = await widget.cropCycleService.listCropCycles(
+        limit: _pageSize,
+        offset: offset,
+        farmId: farmId,
+      );
+      return _CropListPage(crops: page.crops, offset: offset);
+    } on CropCycleArchiveException catch (error) {
+      throw _CropListFailure(
+        error.message,
+        terminal: error.type == CropCycleArchiveFailureType.unauthorized ||
+            error.type == CropCycleArchiveFailureType.staleSession,
+        notFound: error.type == CropCycleArchiveFailureType.notFound,
+      );
+    } on CropCycleException catch (error) {
+      throw _CropListFailure(
+        error.message,
+        terminal: error.type == CropCycleFailureType.unauthorized ||
+            error.type == CropCycleFailureType.staleSession,
+        notFound: error.type == CropCycleFailureType.notFound,
+      );
+    }
+  }
+
   Future<void> _loadFirstPage({bool refresh = false}) async {
     if (_routeInvalidating || !_sessionIsCurrent) return;
     final farmId = _selectedFarmId;
-    if (_firstPageRequestActive && _firstPageRequestFarmId == farmId) return;
+    final archived = _showArchived;
+    if (_firstPageRequestActive &&
+        _firstPageRequestFarmId == farmId &&
+        _firstPageRequestArchived == archived) {
+      return;
+    }
     final serial = ++_cropRequestSerial;
     setState(() {
       _firstPageRequestActive = true;
       _firstPageRequestFarmId = farmId;
+      _firstPageRequestArchived = archived;
       _initialError = null;
       _initialErrorType = null;
       _listMessage = null;
@@ -163,31 +213,39 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
       }
     });
     try {
-      final page = await widget.cropCycleService.listCropCycles(
-        limit: _pageSize,
+      final page = await _listCropCycles(
+        archived: archived,
+        offset: 0,
         farmId: farmId,
       );
-      if (!_acceptCropResult(serial, farmId)) return;
+      if (!_acceptCropResult(serial, farmId, archived)) return;
       setState(() {
         _crops
           ..clear()
           ..addAll(page.crops);
+        _lifecycle
+          ..clear()
+          ..addEntries(
+            page.snapshots.map(
+              (snapshot) => MapEntry(snapshot.cropCycleId, snapshot),
+            ),
+          );
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore;
         _initialLoading = false;
         _refreshing = false;
         _firstPageRequestActive = false;
         _firstPageRequestFarmId = null;
+        _firstPageRequestArchived = null;
       });
       await _runDeferredRefresh();
-    } on CropCycleException catch (error) {
-      if (!_acceptCropResult(serial, farmId)) return;
-      if (error.type == CropCycleFailureType.staleSession ||
-          error.type == CropCycleFailureType.unauthorized) {
+    } on _CropListFailure catch (error) {
+      if (!_acceptCropResult(serial, farmId, archived)) return;
+      if (error.terminal) {
         _invalidateProtectedRoute();
         return;
       }
-      if (error.type == CropCycleFailureType.notFound && farmId != null) {
+      if (error.notFound && farmId != null) {
         _showSelectedFarmUnavailable();
         return;
       }
@@ -196,9 +254,12 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
         _refreshing = false;
         _firstPageRequestActive = false;
         _firstPageRequestFarmId = null;
+        _firstPageRequestArchived = null;
         if (_crops.isEmpty) {
           _initialError = error.message;
-          _initialErrorType = error.type;
+          _initialErrorType = error.notFound
+              ? CropCycleFailureType.notFound
+              : CropCycleFailureType.server;
         } else {
           _listMessage = error.message;
         }
@@ -223,7 +284,9 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
   }
 
   Future<void> _refreshAfterDetailsResult() {
-    if (_firstPageRequestActive && _firstPageRequestFarmId == _selectedFarmId) {
+    if (_firstPageRequestActive &&
+        _firstPageRequestFarmId == _selectedFarmId &&
+        _firstPageRequestArchived == _showArchived) {
       _refreshAfterFirstPage = true;
       final completer = _deferredFirstPageRefresh ??= Completer<void>();
       return completer.future;
@@ -248,35 +311,38 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
     }
     final serial = _cropRequestSerial;
     final farmId = _selectedFarmId;
+    final archived = _showArchived;
     final offset = _nextOffset;
     setState(() {
       _loadingMore = true;
       _loadMoreError = null;
     });
     try {
-      final page = await widget.cropCycleService.listCropCycles(
-        limit: _pageSize,
+      final page = await _listCropCycles(
+        archived: archived,
         offset: offset,
         farmId: farmId,
       );
-      if (!_acceptCropResult(serial, farmId)) return;
+      if (!_acceptCropResult(serial, farmId, archived)) return;
       final existingIds = _crops.map((crop) => crop.id).toSet();
       setState(() {
         for (final crop in page.crops) {
           if (existingIds.add(crop.id)) _crops.add(crop);
         }
+        for (final snapshot in page.snapshots) {
+          _lifecycle[snapshot.cropCycleId] = snapshot;
+        }
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore;
         _loadingMore = false;
       });
-    } on CropCycleException catch (error) {
-      if (!_acceptCropResult(serial, farmId)) return;
-      if (error.type == CropCycleFailureType.staleSession ||
-          error.type == CropCycleFailureType.unauthorized) {
+    } on _CropListFailure catch (error) {
+      if (!_acceptCropResult(serial, farmId, archived)) return;
+      if (error.terminal) {
         _invalidateProtectedRoute();
         return;
       }
-      if (error.type == CropCycleFailureType.notFound && farmId != null) {
+      if (error.notFound && farmId != null) {
         _showSelectedFarmUnavailable();
         return;
       }
@@ -295,8 +361,39 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
     setState(() {
       _firstPageRequestActive = false;
       _firstPageRequestFarmId = null;
+      _firstPageRequestArchived = null;
       _selectedFarmId = farmId;
       _crops.clear();
+      _lifecycle.clear();
+      _initialError = null;
+      _initialErrorType = null;
+      _listMessage = null;
+      _loadMoreError = null;
+      _nextOffset = 0;
+      _hasMore = false;
+      _initialLoading = true;
+      _refreshing = false;
+      _loadingMore = false;
+    });
+    await _loadFirstPage();
+  }
+
+  Future<void> _changeArchiveMode(bool archived) async {
+    if (_routeInvalidating ||
+        archived == _showArchived ||
+        !_sessionIsCurrent ||
+        widget.cropCycleArchiveService == null) {
+      return;
+    }
+    _cropRequestSerial += 1;
+    _completeDeferredFirstPageRefresh();
+    setState(() {
+      _showArchived = archived;
+      _firstPageRequestActive = false;
+      _firstPageRequestFarmId = null;
+      _firstPageRequestArchived = null;
+      _crops.clear();
+      _lifecycle.clear();
       _initialError = null;
       _initialErrorType = null;
       _listMessage = null;
@@ -314,12 +411,14 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
     if (!mounted || _routeInvalidating) return;
     setState(() {
       _crops.clear();
+      _lifecycle.clear();
       _nextOffset = 0;
       _hasMore = false;
       _initialLoading = false;
       _refreshing = false;
       _firstPageRequestActive = false;
       _firstPageRequestFarmId = null;
+      _firstPageRequestArchived = null;
       _loadingMore = false;
       _loadMoreError = null;
       _listMessage = null;
@@ -435,6 +534,10 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
     final refreshSucceeded = _initialError == null && _listMessage == null;
     final message = refreshSucceeded
         ? switch (result) {
+            CropCycleDetailsResult.archived =>
+              'Crop cycle archived successfully. It is now in Archived.',
+            CropCycleDetailsResult.restored =>
+              'Crop cycle restored successfully. It is now in Active.',
             CropCycleDetailsResult.updated => 'Crop cycle changes refreshed.',
             CropCycleDetailsResult.deleted =>
               'Crop cycle deleted successfully.',
@@ -443,6 +546,10 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
             CropCycleDetailsResult.uncertain => 'The mutation outcome was not confirmed. Review the refreshed list before trying again.',
           }
         : switch (result) {
+            CropCycleDetailsResult.archived =>
+              'Crop cycle archived successfully, but the collection refresh failed. Retry the refresh.',
+            CropCycleDetailsResult.restored =>
+              'Crop cycle restored successfully, but the collection refresh failed. Retry the refresh.',
             CropCycleDetailsResult.updated => 'The crop cycle was updated, but the list refresh failed. Retry the list refresh.',
             CropCycleDetailsResult.deleted => 'Crop cycle deleted successfully, but the list refresh failed. Retry the list refresh.',
             CropCycleDetailsResult.unavailable => 'The crop cycle is unavailable, but the list refresh failed. Retry the list refresh.',
@@ -498,7 +605,8 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
     appBar: AppBar(
       title: const Text('My Crop Cycles'),
       actions: [
-        IconButton(
+        if (!_showArchived)
+          IconButton(
           key: const Key('add-crop-cycle-button'),
           tooltip: 'Add Crop Cycle',
           onPressed: _routeInvalidating ? null : _addCropCycle,
@@ -525,6 +633,28 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
           constraints: const BoxConstraints(maxWidth: 900),
           child: Column(
             children: [
+              if (widget.cropCycleArchiveService != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: SegmentedButton<bool>(
+                    key: const Key('crop-cycle-archive-mode'),
+                    segments: const [
+                      ButtonSegment(
+                        value: false,
+                        label: Text('Active'),
+                        icon: Icon(Icons.eco_outlined),
+                      ),
+                      ButtonSegment(
+                        value: true,
+                        label: Text('Archived'),
+                        icon: Icon(Icons.inventory_2_outlined),
+                      ),
+                    ],
+                    selected: {_showArchived},
+                    onSelectionChanged: (selection) =>
+                        _changeArchiveMode(selection.single),
+                  ),
+                ),
               _FarmFilterPanel(
                 selectedFarmId: _selectedFarmId,
                 farmNames: _farmNames,
@@ -613,6 +743,7 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
               padding: const EdgeInsets.only(bottom: 12),
               child: _CropCycleCard(
                 crop: crop,
+                snapshot: _lifecycle[crop.id],
                 farmLabel: _farmLabel(crop.farmId),
                 onTap: () => _openCropCycle(crop),
               ),
@@ -800,11 +931,13 @@ class _FarmFilterPanel extends StatelessWidget {
 class _CropCycleCard extends StatelessWidget {
   const _CropCycleCard({
     required this.crop,
+    this.snapshot,
     required this.farmLabel,
     required this.onTap,
   });
 
   final CropCycle crop;
+  final CropCycleArchiveSnapshot? snapshot;
   final String farmLabel;
   final VoidCallback onTap;
 
@@ -861,6 +994,16 @@ class _CropCycleCard extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodyLarge,
+                  ),
+                ],
+                if (snapshot?.isArchived ?? false) ...[
+                  const SizedBox(height: 8),
+                  Chip(
+                    key: Key('archived-crop-cycle-${crop.id}'),
+                    avatar: const Icon(Icons.inventory_2_outlined, size: 18),
+                    label: Text(
+                      'Archived ${_formatTimestamp(snapshot!.archivedAt!)}',
+                    ),
                   ),
                 ],
                 const SizedBox(height: 10),
@@ -998,6 +1141,44 @@ class _InlineNotice extends StatelessWidget {
 String _formatDate(DateTime value) {
   String pad(int part) => part.toString().padLeft(2, '0');
   return '${value.year.toString().padLeft(4, '0')}-${pad(value.month)}-${pad(value.day)}';
+}
+
+String _formatTimestamp(DateTime value) {
+  final utc = value.toUtc();
+  String pad(int part) => part.toString().padLeft(2, '0');
+  return '${utc.year.toString().padLeft(4, '0')}-${pad(utc.month)}-'
+      '${pad(utc.day)} ${pad(utc.hour)}:${pad(utc.minute)} UTC';
+}
+
+class _CropListPage {
+  _CropListPage({
+    List<CropCycle>? crops,
+    List<CropCycleArchiveSnapshot>? snapshots,
+    required this.offset,
+  }) : snapshots = snapshots ?? const [],
+       crops = crops ??
+           (snapshots ?? const [])
+               .map((snapshot) => snapshot.cropCycle)
+               .toList(growable: false);
+
+  final List<CropCycle> crops;
+  final List<CropCycleArchiveSnapshot> snapshots;
+  final int offset;
+
+  int get nextOffset => offset + crops.length;
+  bool get hasMore => crops.length == _MyCropCyclesScreenState._pageSize;
+}
+
+class _CropListFailure implements Exception {
+  const _CropListFailure(
+    this.message, {
+    required this.terminal,
+    required this.notFound,
+  });
+
+  final String message;
+  final bool terminal;
+  final bool notFound;
 }
 
 _StatusPresentation _statusPresentation(
