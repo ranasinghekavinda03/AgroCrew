@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:agrocrew/core/network/api_client.dart';
@@ -206,7 +207,10 @@ void main() {
         2000,
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('crop-cycle-mutation-error')), findsOneWidget);
+      expect(
+        find.byKey(const Key('crop-cycle-mutation-error')),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('archive-crop-cycle-button')), findsNothing);
       expect(gets, 1);
       await _scrollToDetailsAction(tester, 'inspect-after-delete-button');
@@ -250,6 +254,340 @@ void main() {
     expect(find.byKey(const Key('add-observation-button')), findsNothing);
     expect(find.byKey(const Key('empty-add-observation-button')), findsNothing);
   });
+
+  testWidgets('Archive and Restore cancellation dispatch zero mutations', (
+    tester,
+  ) async {
+    var archived = false;
+    var mutations = 0;
+    final fixture = await _fixture((request) async {
+      if (request.method == 'GET') {
+        return _response(_crop(7, archived: archived, version: 3));
+      }
+      mutations++;
+      throw StateError('Cancellation must not dispatch a mutation.');
+    });
+    await _pumpDetails(tester, fixture);
+    await _scrollToDetailsAction(tester, 'archive-crop-cycle-button');
+    await tester.tap(find.byKey(const Key('archive-crop-cycle-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('archive-crop-cycle-cancel')));
+    await tester.pumpAndSettle();
+    expect(mutations, 0);
+
+    archived = true;
+    await tester.tap(find.byKey(const Key('crop-cycle-details-refresh')));
+    await tester.pumpAndSettle();
+    await _scrollToDetailsAction(tester, 'restore-crop-cycle-button');
+    await tester.tap(find.byKey(const Key('restore-crop-cycle-button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('restore-crop-cycle-cancel')));
+    await tester.pumpAndSettle();
+    expect(mutations, 0);
+  });
+
+  testWidgets('archived pagination uses raw offsets, deduplicates, and stops', (
+    tester,
+  ) async {
+    final offsets = <int>[];
+    final fixture = await _fixture((request) async {
+      if (request.url.path == '/api/v1/farms') return _response([]);
+      final offset = int.parse(request.url.queryParameters['offset']!);
+      offsets.add(offset);
+      if (offset == 0) {
+        return _response([
+          for (var id = 1; id <= 20; id++)
+            _crop(id, archived: true, version: 2),
+        ]);
+      }
+      if (offset == 20) {
+        return _response([
+          _crop(20, archived: true, version: 2),
+          for (var id = 21; id <= 39; id++)
+            _crop(id, archived: true, version: 2),
+        ]);
+      }
+      return _response([
+        for (var id = 40; id <= 44; id++) _crop(id, archived: true, version: 2),
+      ]);
+    });
+    await _pumpCollection(tester, fixture);
+    await tester.tap(find.text('Archived'));
+    await tester.pumpAndSettle();
+    await _tapLoadMore(tester);
+    await _tapLoadMore(tester);
+
+    expect(offsets.where((offset) => offset == 0).length, 2);
+    expect(offsets, containsAllInOrder([0, 20, 40]));
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('crop-cycle-card-20')),
+      -400,
+      scrollable: _cropListScrollable(),
+    );
+    expect(find.byKey(const Key('crop-cycle-card-20')), findsOneWidget);
+    expect(find.byKey(const Key('crop-cycles-load-more')), findsNothing);
+  });
+
+  testWidgets('late Active response cannot replace selected Archived data', (
+    tester,
+  ) async {
+    final active = Completer<http.Response>();
+    final fixture = await _fixture((request) async {
+      if (request.url.path == '/api/v1/farms') return _response([]);
+      if (request.url.queryParameters['archived'] == 'false') {
+        return active.future;
+      }
+      return _response([_crop(22, archived: true, version: 4)]);
+    });
+    await tester.pumpWidget(MaterialApp(home: _collection(fixture)));
+    await tester.pump();
+    await tester.tap(find.text('Archived'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('crop-cycle-card-22')), findsOneWidget);
+
+    active.complete(_response([_crop(11, archived: false, version: 1)]));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('crop-cycle-card-22')), findsOneWidget);
+    expect(find.byKey(const Key('crop-cycle-card-11')), findsNothing);
+  });
+
+  testWidgets('refresh supersedes pending archived Load More', (tester) async {
+    final paging = Completer<http.Response>();
+    var firstPages = 0;
+    final fixture = await _fixture((request) async {
+      if (request.url.path == '/api/v1/farms') return _response([]);
+      final archived = request.url.queryParameters['archived'] == 'true';
+      if (!archived) return _response([]);
+      final offset = int.parse(request.url.queryParameters['offset']!);
+      if (offset == 20) return paging.future;
+      firstPages++;
+      final start = firstPages == 1 ? 1 : 101;
+      return _response([
+        for (var id = start; id < start + 20; id++)
+          _crop(id, archived: true, version: 2),
+      ]);
+    });
+    await _pumpCollection(tester, fixture);
+    await tester.tap(find.text('Archived'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('crop-cycles-load-more')),
+      500,
+      scrollable: _cropListScrollable(),
+    );
+    await tester.tap(find.byKey(const Key('crop-cycles-load-more')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('crop-cycles-refresh')));
+    await tester.pumpAndSettle();
+    paging.complete(_response([_crop(50, archived: true, version: 2)]));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('crop-cycle-card-101')),
+      -500,
+      scrollable: _cropListScrollable(),
+    );
+    expect(find.byKey(const Key('crop-cycle-card-101')), findsOneWidget);
+    expect(find.byKey(const Key('crop-cycle-card-50')), findsNothing);
+  });
+
+  testWidgets('HTTP 409 locks the stale action until authoritative refresh', (
+    tester,
+  ) async {
+    var gets = 0;
+    var puts = 0;
+    final fixture = await _fixture((request) async {
+      if (request.method == 'GET') {
+        gets++;
+        return _response(_crop(7, archived: false, version: gets == 1 ? 3 : 4));
+      }
+      puts++;
+      return _response({'detail': 'private'}, status: 409);
+    });
+    await _pumpDetails(tester, fixture);
+    await _confirmLifecycle(tester, 'archive');
+    expect(puts, 1);
+    await _scrollDetailsToTop(tester);
+    expect(find.textContaining('version changed'), findsOneWidget);
+    expect(find.byKey(const Key('archive-crop-cycle-button')), findsNothing);
+
+    await _scrollToDetailsAction(tester, 'inspect-after-delete-button');
+    await tester.tap(find.byKey(const Key('inspect-after-delete-button')));
+    await tester.pumpAndSettle();
+    expect(gets, 2);
+    expect(find.byKey(const Key('archive-crop-cycle-button')), findsOneWidget);
+    expect(puts, 1);
+  });
+
+  testWidgets('malformed HTTP 200 is ambiguous and never auto-replayed', (
+    tester,
+  ) async {
+    var puts = 0;
+    final fixture = await _fixture((request) async {
+      if (request.method == 'GET') {
+        return _response(_crop(7, archived: false, version: 3));
+      }
+      puts++;
+      return _response(_crop(99, archived: true, version: 4));
+    });
+    await _pumpDetails(tester, fixture);
+    await _confirmLifecycle(tester, 'archive');
+
+    expect(puts, 1);
+    await _scrollDetailsToTop(tester);
+    expect(find.byKey(const Key('crop-cycle-mutation-error')), findsOneWidget);
+    expect(find.byKey(const Key('archive-crop-cycle-button')), findsNothing);
+  });
+
+  testWidgets('failed Restore inspection remains locked', (tester) async {
+    var gets = 0;
+    var deletes = 0;
+    final fixture = await _fixture((request) async {
+      if (request.method == 'GET') {
+        gets++;
+        if (gets > 1) return _response({'detail': 'private'}, status: 500);
+        return _response(_crop(7, archived: true, version: 5));
+      }
+      deletes++;
+      return _response({'detail': 'private'}, status: 500);
+    });
+    await _pumpDetails(tester, fixture);
+    await _confirmLifecycle(tester, 'restore');
+    await _scrollToDetailsAction(tester, 'inspect-after-delete-button');
+    await tester.tap(find.byKey(const Key('inspect-after-delete-button')));
+    await tester.pumpAndSettle();
+
+    expect(deletes, 1);
+    expect(gets, 2);
+    expect(find.byKey(const Key('restore-crop-cycle-button')), findsNothing);
+    await _scrollToDetailsAction(tester, 'inspect-after-delete-button');
+    expect(
+      find.byKey(const Key('inspect-after-delete-button')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('pending Archive blocks back and conflicting controls', (
+    tester,
+  ) async {
+    final mutation = Completer<http.Response>();
+    final fixture = await _fixture((request) async {
+      if (request.method == 'GET') {
+        return _response(_crop(7, archived: false, version: 3));
+      }
+      return mutation.future;
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CropCycleDetailsScreen(
+          cropCycleService: fixture.crops,
+          cropCycleArchiveService: fixture.archive,
+          cropObservationService: fixture.observations,
+          session: fixture.session,
+          cropCycleId: 7,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _confirmLifecycle(tester, 'archive', settle: false);
+    await tester.pump();
+
+    final edit = tester.widget<FilledButton>(
+      find.byKey(const Key('edit-crop-cycle-button')),
+    );
+    final delete = tester.widget<OutlinedButton>(
+      find.byKey(const Key('delete-crop-cycle-button')),
+    );
+    expect(edit.onPressed, isNull);
+    expect(delete.onPressed, isNull);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.byType(CropCycleDetailsScreen), findsOneWidget);
+
+    mutation.complete(_response(_crop(7, archived: true, version: 4)));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('account replacement rejects a delayed Restore result', (
+    tester,
+  ) async {
+    final mutation = Completer<http.Response>();
+    final fixture = await _fixture((request) async {
+      if (request.method == 'GET') {
+        return _response(_crop(7, archived: true, version: 5));
+      }
+      return mutation.future;
+    });
+    await _pumpDetails(tester, fixture);
+    await _confirmLifecycle(tester, 'restore', settle: false);
+    await _replaceSession(fixture.session);
+    await tester.pump();
+    mutation.complete(_response(_crop(7, archived: false, version: 6)));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.text('Crop cycle restored successfully.'), findsNothing);
+  });
+
+  testWidgets('archived collection rejects delayed old-account GET', (
+    tester,
+  ) async {
+    final archived = Completer<http.Response>();
+    final fixture = await _fixture((request) async {
+      if (request.url.path == '/api/v1/farms') return _response([]);
+      if (request.url.queryParameters['archived'] == 'true') {
+        return archived.future;
+      }
+      return _response([]);
+    });
+    await _pumpCollection(tester, fixture);
+    await tester.tap(find.text('Archived'));
+    await tester.pump();
+    await _replaceSession(fixture.session);
+    await tester.pump();
+    archived.complete(_response([_crop(7, archived: true, version: 2)]));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byKey(const Key('crop-cycle-card-7')), findsNothing);
+  });
+
+  testWidgets('archived collection fits 320px with large long labels', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final fixture = await _fixture((request) async {
+      if (request.url.path == '/api/v1/farms') {
+        return _response([_farm(3, 'Very Long Multilingual Farm Name')]);
+      }
+      return _response([_crop(7, archived: true, version: 123)]);
+    });
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(textScaler: TextScaler.linear(1.5)),
+        child: MaterialApp(home: _collection(fixture)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Archived'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('archived-crop-cycle-7')), findsOneWidget);
+  });
+}
+
+MyCropCyclesScreen _collection(_Fixture fixture) => MyCropCyclesScreen(
+  cropCycleService: fixture.crops,
+  cropCycleArchiveService: fixture.archive,
+  farmService: fixture.farms,
+  session: fixture.session,
+);
+
+Future<void> _pumpCollection(WidgetTester tester, _Fixture fixture) async {
+  await tester.pumpWidget(MaterialApp(home: _collection(fixture)));
+  await tester.pumpAndSettle();
 }
 
 Future<void> _pumpDetails(WidgetTester tester, _Fixture fixture) async {
@@ -266,6 +604,60 @@ Future<void> _pumpDetails(WidgetTester tester, _Fixture fixture) async {
   await tester.pumpAndSettle();
 }
 
+Future<void> _confirmLifecycle(
+  WidgetTester tester,
+  String action, {
+  bool settle = true,
+}) async {
+  await _scrollToDetailsAction(tester, '$action-crop-cycle-button');
+  await tester.tap(find.byKey(Key('$action-crop-cycle-button')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(Key('$action-crop-cycle-confirm')));
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump();
+  }
+}
+
+Future<void> _tapLoadMore(WidgetTester tester) async {
+  await tester.scrollUntilVisible(
+    find.byKey(const Key('crop-cycles-load-more')),
+    500,
+    scrollable: _cropListScrollable(),
+  );
+  await tester.tap(find.byKey(const Key('crop-cycles-load-more')));
+  await tester.pumpAndSettle();
+}
+
+Finder _cropListScrollable() => find
+    .descendant(
+      of: find.byKey(const Key('crop-cycles-list')),
+      matching: find.byType(Scrollable),
+    )
+    .first;
+
+Future<void> _replaceSession(AuthSession session) async {
+  final now = DateTime.utc(2026, 12, 7, 12);
+  await session.establishVerified(
+    LoginResponse(
+      accessToken: 'replacement-access',
+      refreshToken: 'replacement-refresh',
+      issuedAt: now,
+      expiresIn: const Duration(hours: 1),
+      refreshExpiresIn: const Duration(days: 1),
+    ),
+    UserProfile(
+      id: 2,
+      email: 'replacement@example.com',
+      name: 'Replacement',
+      preferredLanguage: 'English',
+      isActive: true,
+      createdAt: now,
+    ),
+  );
+}
+
 Future<void> _scrollToDetailsAction(WidgetTester tester, String key) async {
   await tester.scrollUntilVisible(
     find.byKey(Key(key)),
@@ -277,6 +669,15 @@ Future<void> _scrollToDetailsAction(WidgetTester tester, String key) async {
         )
         .first,
   );
+}
+
+Future<void> _scrollDetailsToTop(WidgetTester tester) async {
+  await tester.fling(
+    find.byKey(const Key('crop-cycle-details-content')),
+    const Offset(0, 2000),
+    3000,
+  );
+  await tester.pumpAndSettle();
 }
 
 class _Fixture {
