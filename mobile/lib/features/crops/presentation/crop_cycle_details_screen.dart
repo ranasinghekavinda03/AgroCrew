@@ -13,6 +13,7 @@ import 'crop_observations_screen.dart';
 enum CropCycleDetailsResult {
   archived,
   restored,
+  lifecycleConflict,
   updated,
   deleted,
   unavailable,
@@ -388,7 +389,7 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
           _mutationError = 'The archive state may have changed. Inspect CropCycle State before trying another lifecycle action.';
         } else if (error.type == CropCycleArchiveFailureType.conflict) {
           _inspectionRequired = true;
-          _pendingResult = CropCycleDetailsResult.uncertain;
+          _pendingResult = CropCycleDetailsResult.lifecycleConflict;
           _mutationError = 'The CropCycle state or version changed. Refresh authoritative lifecycle state before trying again.';
         } else if (error.type == CropCycleArchiveFailureType.notFound) {
           _crop = null;
@@ -799,7 +800,9 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
             if (widget.cropObservationService != null) ...[
               FilledButton.tonalIcon(
                 key: const Key('crop-observations-button'),
-                onPressed: _deleting || _refreshing ? null : _openObservations,
+                onPressed: _deleting || _refreshing || _lifecycleMutationPending
+                    ? null
+                    : _openObservations,
                 icon: const Icon(Icons.timeline_outlined),
                 label: const Text('Crop Observations'),
               ),
@@ -808,14 +811,18 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
             if (!(_lifecycle?.isArchived ?? false)) ...[
               FilledButton.icon(
                 key: const Key('edit-crop-cycle-button'),
-                onPressed: _deleting || _refreshing ? null : _edit,
+                onPressed: _deleting || _refreshing || _lifecycleMutationPending
+                    ? null
+                    : _edit,
                 icon: const Icon(Icons.edit_outlined),
                 label: const Text('Edit Crop Cycle'),
               ),
               const SizedBox(height: 12),
               OutlinedButton.icon(
                 key: const Key('delete-crop-cycle-button'),
-                onPressed: _deleting || _refreshing ? null : _confirmDelete,
+                onPressed: _deleting || _refreshing || _lifecycleMutationPending
+                    ? null
+                    : _confirmDelete,
                 style: OutlinedButton.styleFrom(
                   foregroundColor: Theme.of(context).colorScheme.error,
                   side: BorderSide(color: Theme.of(context).colorScheme.error),
