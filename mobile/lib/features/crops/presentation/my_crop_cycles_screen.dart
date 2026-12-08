@@ -173,14 +173,16 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
     } on CropCycleArchiveException catch (error) {
       throw _CropListFailure(
         error.message,
-        terminal: error.type == CropCycleArchiveFailureType.unauthorized ||
+        terminal:
+            error.type == CropCycleArchiveFailureType.unauthorized ||
             error.type == CropCycleArchiveFailureType.staleSession,
         notFound: error.type == CropCycleArchiveFailureType.notFound,
       );
     } on CropCycleException catch (error) {
       throw _CropListFailure(
         error.message,
-        terminal: error.type == CropCycleFailureType.unauthorized ||
+        terminal:
+            error.type == CropCycleFailureType.unauthorized ||
             error.type == CropCycleFailureType.staleSession,
         notFound: error.type == CropCycleFailureType.notFound,
       );
@@ -538,6 +540,7 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
               'Crop cycle archived successfully. It is now in Archived.',
             CropCycleDetailsResult.restored =>
               'Crop cycle restored successfully. It is now in Active.',
+            CropCycleDetailsResult.lifecycleConflict => 'The lifecycle action was rejected because the crop cycle changed. Review the refreshed list before trying again.',
             CropCycleDetailsResult.updated => 'Crop cycle changes refreshed.',
             CropCycleDetailsResult.deleted =>
               'Crop cycle deleted successfully.',
@@ -546,10 +549,9 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
             CropCycleDetailsResult.uncertain => 'The mutation outcome was not confirmed. Review the refreshed list before trying again.',
           }
         : switch (result) {
-            CropCycleDetailsResult.archived =>
-              'Crop cycle archived successfully, but the collection refresh failed. Retry the refresh.',
-            CropCycleDetailsResult.restored =>
-              'Crop cycle restored successfully, but the collection refresh failed. Retry the refresh.',
+            CropCycleDetailsResult.archived => 'Crop cycle archived successfully, but the collection refresh failed. Retry the refresh.',
+            CropCycleDetailsResult.restored => 'Crop cycle restored successfully, but the collection refresh failed. Retry the refresh.',
+            CropCycleDetailsResult.lifecycleConflict => 'The lifecycle action was rejected because the crop cycle changed, and the list refresh failed. Retry the refresh before trying again.',
             CropCycleDetailsResult.updated => 'The crop cycle was updated, but the list refresh failed. Retry the list refresh.',
             CropCycleDetailsResult.deleted => 'Crop cycle deleted successfully, but the list refresh failed. Retry the list refresh.',
             CropCycleDetailsResult.unavailable => 'The crop cycle is unavailable, but the list refresh failed. Retry the list refresh.',
@@ -607,11 +609,11 @@ class _MyCropCyclesScreenState extends State<MyCropCyclesScreen> {
       actions: [
         if (!_showArchived)
           IconButton(
-          key: const Key('add-crop-cycle-button'),
-          tooltip: 'Add Crop Cycle',
-          onPressed: _routeInvalidating ? null : _addCropCycle,
-          icon: const Icon(Icons.add_circle_outline),
-        ),
+            key: const Key('add-crop-cycle-button'),
+            tooltip: 'Add Crop Cycle',
+            onPressed: _routeInvalidating ? null : _addCropCycle,
+            icon: const Icon(Icons.add_circle_outline),
+          ),
         IconButton(
           key: const Key('crop-cycles-refresh'),
           tooltip: 'Refresh crop cycles',
@@ -1156,7 +1158,8 @@ class _CropListPage {
     List<CropCycleArchiveSnapshot>? snapshots,
     required this.offset,
   }) : snapshots = snapshots ?? const [],
-       crops = crops ??
+       crops =
+           crops ??
            (snapshots ?? const [])
                .map((snapshot) => snapshot.cropCycle)
                .toList(growable: false);
