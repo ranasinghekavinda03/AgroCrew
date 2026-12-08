@@ -576,6 +576,254 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.byKey(const Key('archived-crop-cycle-7')), findsOneWidget);
   });
+
+  for (final archived in [false, true]) {
+    testWidgets(
+      'HTTP 409 ${archived ? 'Restore' : 'Archive'} visible Return preserves lifecycleConflict',
+      (tester) async {
+        final fixture = await _fixture((request) async {
+          if (request.method == 'GET') {
+            return _response(_crop(7, archived: archived, version: 5));
+          }
+          return _response({'detail': 'private'}, status: 409);
+        });
+        await _openDetailsHost(tester, fixture);
+        await _confirmLifecycle(tester, archived ? 'restore' : 'archive');
+        await _scrollToDetailsAction(
+          tester,
+          'return-after-uncertain-delete-button',
+        );
+        await tester.tap(
+          find.byKey(const Key('return-after-uncertain-delete-button')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('result:lifecycleConflict'), findsOneWidget);
+      },
+    );
+  }
+
+  testWidgets('HTTP 409 System Back preserves lifecycleConflict', (
+    tester,
+  ) async {
+    final fixture = await _fixture((request) async {
+      if (request.method == 'GET') {
+        return _response(_crop(7, archived: false, version: 5));
+      }
+      return _response({'detail': 'private'}, status: 409);
+    });
+    await _openDetailsHost(tester, fixture);
+    await _confirmLifecycle(tester, 'archive');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(find.text('result:lifecycleConflict'), findsOneWidget);
+  });
+
+  testWidgets('ambiguous Archive visible Return preserves uncertain', (
+    tester,
+  ) async {
+    final fixture = await _fixture((request) async {
+      if (request.method == 'GET') {
+        return _response(_crop(7, archived: false, version: 5));
+      }
+      return _response({'detail': 'private'}, status: 500);
+    });
+    await _openDetailsHost(tester, fixture);
+    await _confirmLifecycle(tester, 'archive');
+    await _scrollToDetailsAction(
+      tester,
+      'return-after-uncertain-delete-button',
+    );
+    await tester.tap(
+      find.byKey(const Key('return-after-uncertain-delete-button')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('result:uncertain'), findsOneWidget);
+  });
+
+  testWidgets('initial lifecycle 404 visible Return reports unavailable', (
+    tester,
+  ) async {
+    final fixture = await _fixture(
+      (_) async => _response({'detail': 'private'}, status: 404),
+    );
+    await _openDetailsHost(tester, fixture);
+    await tester.tap(find.byKey(const Key('return-to-crop-cycles-button')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('result:unavailable'), findsOneWidget);
+    expect(find.text('result:uncertain'), findsNothing);
+  });
+
+  for (final archived in [false, true]) {
+    testWidgets(
+      'confirmed ${archived ? 'Restore' : 'Archive'} returns its typed result',
+      (tester) async {
+        final fixture = await _fixture((request) async {
+          if (request.method == 'GET') {
+            return _response(_crop(7, archived: archived, version: 5));
+          }
+          return _response(_crop(7, archived: !archived, version: 6));
+        });
+        await _openDetailsHost(tester, fixture);
+        await _confirmLifecycle(tester, archived ? 'restore' : 'archive');
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('result:${archived ? 'restored' : 'archived'}'),
+          findsOneWidget,
+        );
+      },
+    );
+  }
+
+  testWidgets('parent shows conflict-specific Snackbar after visible Return', (
+    tester,
+  ) async {
+    final fixture = await _fixture((request) async {
+      if (request.url.path == '/api/v1/farms') return _response([]);
+      if (request.url.path == '/api/v1/crops' && request.method == 'GET') {
+        return _response([_crop(7, archived: false, version: 5)]);
+      }
+      if (request.url.path == '/api/v1/crops/7' && request.method == 'GET') {
+        return _response(_crop(7, archived: false, version: 5));
+      }
+      return _response({'detail': 'private'}, status: 409);
+    });
+    await _pumpCollection(tester, fixture);
+    await tester.tap(find.byKey(const Key('open-crop-cycle-7')));
+    await tester.pumpAndSettle();
+    await _confirmLifecycle(tester, 'archive');
+    await _scrollToDetailsAction(
+      tester,
+      'return-after-uncertain-delete-button',
+    );
+    await tester.tap(
+      find.byKey(const Key('return-after-uncertain-delete-button')),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('rejected because the crop cycle changed'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('outcome was not confirmed'), findsNothing);
+  });
+
+  testWidgets('archive reverification hides Add until unarchived response', (
+    tester,
+  ) async {
+    final recheck = Completer<http.Response>();
+    var lifecycleGets = 0;
+    var posts = 0;
+    final fixture = await _fixture((request) async {
+      if (request.method == 'POST') posts++;
+      if (request.url.path == '/api/v1/crops/7') {
+        lifecycleGets++;
+        if (lifecycleGets == 1) {
+          return _response(_crop(7, archived: false, version: 2));
+        }
+        return recheck.future;
+      }
+      return _response([_observation(1)]);
+    });
+    await _pumpObservations(tester, fixture);
+    expect(find.byKey(const Key('add-observation-button')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('observations-refresh')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(
+      find.byKey(const Key('observation-archive-state-loading')),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('add-observation-button')), findsNothing);
+    expect(posts, 0);
+
+    recheck.complete(_response(_crop(7, archived: false, version: 3)));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('add-observation-button')), findsOneWidget);
+    expect(posts, 0);
+  });
+
+  testWidgets('archive reverification to archived keeps history read-only', (
+    tester,
+  ) async {
+    var lifecycleGets = 0;
+    final fixture = await _fixture((request) async {
+      if (request.url.path == '/api/v1/crops/7') {
+        lifecycleGets++;
+        return _response(
+          _crop(7, archived: lifecycleGets > 1, version: lifecycleGets + 1),
+        );
+      }
+      return _response([_observation(1)]);
+    });
+    await _pumpObservations(tester, fixture);
+    await tester.tap(find.byKey(const Key('observations-refresh')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('observation-1')), findsOneWidget);
+    expect(find.byKey(const Key('add-observation-button')), findsNothing);
+    expect(
+      find.byKey(const Key('archived-observations-read-only')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('failed archive recheck leaves Retry and Add unavailable', (
+    tester,
+  ) async {
+    var lifecycleGets = 0;
+    final fixture = await _fixture((request) async {
+      if (request.url.path == '/api/v1/crops/7') {
+        lifecycleGets++;
+        if (lifecycleGets == 1) {
+          return _response(_crop(7, archived: false, version: 2));
+        }
+        return _response({'detail': 'private'}, status: 500);
+      }
+      return _response([_observation(1)]);
+    });
+    await _pumpObservations(tester, fixture);
+    await tester.tap(find.byKey(const Key('observations-refresh')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('add-observation-button')), findsNothing);
+    expect(find.textContaining('could not be verified'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+  });
+
+  testWidgets('account replacement during archive recheck never restores Add', (
+    tester,
+  ) async {
+    final recheck = Completer<http.Response>();
+    var lifecycleGets = 0;
+    final fixture = await _fixture((request) async {
+      if (request.url.path == '/api/v1/crops/7') {
+        lifecycleGets++;
+        if (lifecycleGets == 1) {
+          return _response(_crop(7, archived: false, version: 2));
+        }
+        return recheck.future;
+      }
+      return _response([_observation(1)]);
+    });
+    await _pumpObservations(tester, fixture);
+    await tester.tap(find.byKey(const Key('observations-refresh')));
+    await tester.pump();
+    await _replaceSession(fixture.session);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    recheck.complete(_response(_crop(7, archived: false, version: 3)));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byKey(const Key('add-observation-button')), findsNothing);
+  });
 }
 
 MyCropCyclesScreen _collection(_Fixture fixture) => MyCropCyclesScreen(
@@ -598,6 +846,28 @@ Future<void> _pumpDetails(WidgetTester tester, _Fixture fixture) async {
         cropCycleArchiveService: fixture.archive,
         session: fixture.session,
         cropCycleId: 7,
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _openDetailsHost(WidgetTester tester, _Fixture fixture) async {
+  await tester.pumpWidget(
+    MaterialApp(home: _DetailsResultHost(fixture: fixture)),
+  );
+  await tester.tap(find.byKey(const Key('open-details-host')));
+  await tester.pumpAndSettle();
+}
+
+Future<void> _pumpObservations(WidgetTester tester, _Fixture fixture) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: CropObservationsScreen(
+        cropCycleId: 7,
+        observationService: fixture.observations,
+        archiveService: fixture.archive,
+        session: fixture.session,
       ),
     ),
   );
@@ -694,6 +964,50 @@ class _Fixture {
   final CropCycleArchiveService archive;
   final FarmService farms;
   final CropObservationService observations;
+}
+
+class _DetailsResultHost extends StatefulWidget {
+  const _DetailsResultHost({required this.fixture});
+
+  final _Fixture fixture;
+
+  @override
+  State<_DetailsResultHost> createState() => _DetailsResultHostState();
+}
+
+class _DetailsResultHostState extends State<_DetailsResultHost> {
+  CropCycleDetailsResult? _result;
+
+  Future<void> _open() async {
+    final result = await Navigator.of(context).push<CropCycleDetailsResult>(
+      MaterialPageRoute(
+        builder: (_) => CropCycleDetailsScreen(
+          cropCycleService: widget.fixture.crops,
+          cropCycleArchiveService: widget.fixture.archive,
+          session: widget.fixture.session,
+          cropCycleId: 7,
+        ),
+      ),
+    );
+    if (mounted) setState(() => _result = result);
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('result:${_result?.name ?? 'none'}'),
+          FilledButton(
+            key: const Key('open-details-host'),
+            onPressed: _open,
+            child: const Text('Open Details'),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 Future<_Fixture> _fixture(MockClientHandler handler) async {
