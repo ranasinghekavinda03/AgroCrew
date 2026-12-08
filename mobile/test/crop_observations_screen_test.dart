@@ -163,6 +163,122 @@ void main() {
     expect(find.byKey(const ValueKey('observation-21')), findsOneWidget);
   });
 
+  testWidgets(
+    'successful Refresh supersedes pending Load More and permits a new page',
+    (tester) async {
+      final stalePage = Completer<http.Response>();
+      final offsets = <String>[];
+      var firstPages = 0;
+      var laterPages = 0;
+      final fixture = await observationUiFixture((request) async {
+        final offset = request.url.queryParameters['offset']!;
+        offsets.add(offset);
+        if (offset == '0') {
+          firstPages++;
+          final start = firstPages == 1 ? 40 : 140;
+          return jsonHttpResponse([
+            for (var id = start; id > start - 20; id--) observationJson(id),
+          ]);
+        }
+        laterPages++;
+        if (laterPages == 1) return stalePage.future;
+        return jsonHttpResponse([observationJson(120, notes: 'New page')]);
+      });
+      await _pump(tester, fixture, size: const Size(900, 3000));
+      await tester.pumpAndSettle();
+      await _startLoadMore(tester);
+
+      await tester.tap(find.byKey(const Key('observations-refresh')));
+      await tester.pump();
+      await tester.pump();
+      final refreshedLoadMore = tester.widget<OutlinedButton>(
+        find.byKey(const Key('observations-load-more')),
+      );
+      expect(refreshedLoadMore.onPressed, isNotNull);
+      await tester.fling(
+        find.byKey(const Key('observations-content')),
+        const Offset(0, 5000),
+        1000,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('observation-140')), findsOneWidget);
+
+      stalePage.complete(
+        jsonHttpResponse([observationJson(20, notes: 'Obsolete page')]),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Obsolete page'), findsNothing);
+
+      await _startLoadMore(tester);
+      await tester.pumpAndSettle();
+      expect(offsets, ['0', '20', '0', '20']);
+      expect(find.text('New page'), findsOneWidget);
+      expect(find.byKey(const ValueKey('observation-120')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'failed Refresh clears stale Load More and cached pagination recovers',
+    (tester) async {
+      final stalePage = Completer<http.Response>();
+      final offsets = <String>[];
+      var firstPages = 0;
+      var laterPages = 0;
+      final fixture = await observationUiFixture((request) async {
+        final offset = request.url.queryParameters['offset']!;
+        offsets.add(offset);
+        if (offset == '0') {
+          firstPages++;
+          if (firstPages == 2) return http.Response('{}', 500);
+          return jsonHttpResponse([
+            for (var id = 40; id >= 21; id--) observationJson(id),
+          ]);
+        }
+        laterPages++;
+        if (laterPages == 1) return stalePage.future;
+        return jsonHttpResponse([observationJson(20, notes: 'Recovered page')]);
+      });
+      await _pump(tester, fixture, size: const Size(900, 3000));
+      await tester.pumpAndSettle();
+      await _startLoadMore(tester);
+
+      await tester.tap(find.byKey(const Key('observations-refresh')));
+      await tester.pump();
+      await tester.pump();
+      final loadMore = find.byKey(const Key('observations-load-more'));
+      await tester.scrollUntilVisible(
+        loadMore,
+        500,
+        scrollable: find.byType(Scrollable).first,
+      );
+      final cachedLoadMore = tester.widget<OutlinedButton>(loadMore);
+      expect(cachedLoadMore.onPressed, isNotNull);
+      await tester.fling(
+        find.byKey(const Key('observations-content')),
+        const Offset(0, 5000),
+        1000,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Unable to load observations'),
+        findsOneWidget,
+      );
+
+      stalePage.complete(
+        jsonHttpResponse([observationJson(19, notes: 'Stale page')]),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Stale page'), findsNothing);
+
+      await _startLoadMore(tester);
+      await tester.pumpAndSettle();
+      expect(offsets, ['0', '20', '0', '20']);
+      expect(find.text('Recovered page'), findsOneWidget);
+    },
+  );
+
   testWidgets('refresh failure preserves verified observations and recovers', (
     tester,
   ) async {
@@ -407,26 +523,23 @@ void main() {
     final freshInspection = Completer<http.Response>();
     var gets = 0;
     var posts = 0;
-    final fixture = await observationUiFixture(
-      (request) {
-        if (request.method == 'POST') {
-          posts += 1;
-          return Future.value(http.Response('{}', 500));
-        }
-        gets += 1;
-        return switch (gets) {
-          1 => Future.value(
-            jsonHttpResponse([observationJson(1, notes: 'Initial')]),
-          ),
-          2 => olderGet.future,
-          3 => freshInspection.future,
-          _ => Future.value(
-            jsonHttpResponse([observationJson(4, notes: 'Inspected')]),
-          ),
-        };
-      },
-      timeout: const Duration(days: 1),
-    );
+    final fixture = await observationUiFixture((request) {
+      if (request.method == 'POST') {
+        posts += 1;
+        return Future.value(http.Response('{}', 500));
+      }
+      gets += 1;
+      return switch (gets) {
+        1 => Future.value(
+          jsonHttpResponse([observationJson(1, notes: 'Initial')]),
+        ),
+        2 => olderGet.future,
+        3 => freshInspection.future,
+        _ => Future.value(
+          jsonHttpResponse([observationJson(4, notes: 'Inspected')]),
+        ),
+      };
+    }, timeout: const Duration(days: 1));
     await _pump(tester, fixture);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('observations-refresh')));
@@ -638,6 +751,17 @@ Future<void> _submitObservation(
   );
   await tester.tap(find.byKey(const Key('save-observation-button')));
   await tester.pumpAndSettle();
+}
+
+Future<void> _startLoadMore(WidgetTester tester) async {
+  final loadMore = find.byKey(const Key('observations-load-more'));
+  await tester.scrollUntilVisible(
+    loadMore,
+    500,
+    scrollable: find.byType(Scrollable).first,
+  );
+  tester.widget<OutlinedButton>(loadMore).onPressed!();
+  await tester.pump();
 }
 
 Future<void> _returnForInspection(WidgetTester tester) async {
