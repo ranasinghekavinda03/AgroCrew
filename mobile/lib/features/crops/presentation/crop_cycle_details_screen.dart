@@ -502,7 +502,7 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
     }
   }
 
-  void _returnWithResult(CropCycleDetailsResult result) {
+  void _returnWithResult(CropCycleDetailsResult? result) {
     if (_returningResult) return;
     setState(() => _returningResult = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -791,8 +791,7 @@ class _CropCycleDetailsScreenState extends State<CropCycleDetailsScreen> {
             const SizedBox(height: 12),
             OutlinedButton.icon(
               key: const Key('return-after-uncertain-delete-button'),
-              onPressed: () =>
-                  _returnWithResult(CropCycleDetailsResult.uncertain),
+              onPressed: () => _returnWithResult(_pendingResult),
               icon: const Icon(Icons.arrow_back),
               label: const Text('Return to My Crop Cycles'),
             ),
