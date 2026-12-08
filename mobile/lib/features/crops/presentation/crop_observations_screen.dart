@@ -143,6 +143,7 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
       _initialError = null;
       _refreshError = null;
       _loadMoreError = null;
+      _loadingMore = false;
       if (refresh && _observations.isNotEmpty) {
         _refreshing = true;
       } else {
@@ -336,12 +337,7 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
   }
 
   Future<void> _addObservation() async {
-    if (!_sessionIsCurrent ||
-        _routeInvalidating ||
-        _parentUnavailable ||
-        !_archiveStateVerified ||
-        _parentArchived ||
-        _uncertainInspectionRequired) {
+    if (!_canAddObservation) {
       return;
     }
     final result = await Navigator.of(context).push<AddCropObservationResult>(
@@ -368,6 +364,17 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
   bool get _uncertainInspectionRequired =>
       _pendingCreationOutcome == AddCropObservationOutcome.uncertain &&
       _postCreationRequestBoundary != null;
+
+  bool get _canAddObservation =>
+      _canShowAddObservation && !_uncertainInspectionRequired;
+
+  bool get _canShowAddObservation =>
+      _sessionIsCurrent &&
+      !_routeInvalidating &&
+      !_parentUnavailable &&
+      _archiveStateVerified &&
+      !_archiveStateLoading &&
+      !_parentArchived;
 
   bool _qualifiesForPostCreationInspection(int serial) {
     final boundary = _postCreationRequestBoundary;
@@ -431,13 +438,11 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
         ),
       ],
     ),
-    floatingActionButton: _parentUnavailable ||
-            !_archiveStateVerified ||
-            _parentArchived
+    floatingActionButton: !_canShowAddObservation
         ? null
         : FloatingActionButton.extended(
             key: const Key('add-observation-button'),
-            onPressed: _uncertainInspectionRequired ? null : _addObservation,
+            onPressed: _canAddObservation ? _addObservation : null,
             icon: const Icon(Icons.add),
             label: const Text('Add Observation'),
           ),
@@ -524,7 +529,8 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
           if (_archiveStateError != null) ...[
             const SizedBox(height: 12),
             _InlineError(
-              message: 'Archive state could not be verified. New observations remain disabled. ${_archiveStateError!}',
+              message:
+                  'Archive state could not be verified. New observations remain disabled. ${_archiveStateError!}',
               onRetry: _loadArchiveState,
             ),
           ],
@@ -566,11 +572,7 @@ class _CropObservationsScreenState extends State<CropObservationsScreen> {
                     const SizedBox(height: 16),
                     FilledButton.icon(
                       key: const Key('empty-add-observation-button'),
-                      onPressed: _uncertainInspectionRequired ||
-                              !_archiveStateVerified ||
-                              _parentArchived
-                          ? null
-                          : _addObservation,
+                      onPressed: _canAddObservation ? _addObservation : null,
                       icon: const Icon(Icons.add),
                       label: const Text('Add Observation'),
                     ),
