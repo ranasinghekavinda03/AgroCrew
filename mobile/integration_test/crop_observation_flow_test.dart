@@ -687,6 +687,8 @@ Map<String, Object?> _crop(int id) => {
   'status': 'active',
   'plant_count': 30,
   'notes': 'Synthetic CropCycle',
+  'archived_at': null,
+  'version': 1,
   'created_at': '2026-11-01T10:00:00Z',
   'updated_at': '2026-11-01T10:00:00Z',
 };
