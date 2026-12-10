@@ -178,7 +178,10 @@ def test_real_postgres_constraints_locks_and_concurrent_idempotency() -> None:
                 )
                 for correction in corrections:
                     db.delete(correction)
-                db.flush()
+                    # The predecessor foreign key is intentionally RESTRICT.
+                    # Flush each tail-first delete so SQLAlchemy cannot batch
+                    # the chain into an order PostgreSQL is free to reject.
+                    db.flush()
                 for observation in list(
                     db.scalars(
                         select(CropObservation)
