@@ -218,9 +218,63 @@ void main() {
       expect(find.byKey(const Key('crop-cycle-card-31')), findsOneWidget);
       expect(backend.corrections.length, 4);
       expect(backend.correctionPosts, 4);
+      expect(backend.authorizations, isNotEmpty);
+      expect(
+        backend.authorizations,
+        everyElement('Bearer full-navigation-token'),
+      );
       expect(tester.takeException(), isNull);
     },
   );
+
+  test('fixture permits identical committed replay after archive', () async {
+    final backend = _LifecycleBackend();
+    const key = '123e4567-e89b-42d3-a456-426614174000';
+    const newKey = '123e4567-e89b-42d3-a456-426614174001';
+    final payload = <String, Object?>{
+      'supersedes_correction_id': null,
+      'observation_date': '2026-11-29',
+      'category': 'growth',
+      'notes': 'Committed before archive',
+      'reason': 'Fixture contract verification',
+    };
+
+    final created = await backend.handle(_correctionRequest(key, payload));
+    expect(created.statusCode, 201);
+    expect(backend.corrections, hasLength(1));
+
+    final archived = await backend.handle(
+      _fixtureRequest(
+        'PUT',
+        '/api/v1/crops/31/archive',
+        body: {'expected_version': 3},
+      ),
+    );
+    expect(archived.statusCode, 200);
+    expect(backend.archived, isTrue);
+
+    final replay = await backend.handle(_correctionRequest(key, payload));
+    expect(replay.statusCode, 201);
+    expect(jsonDecode(replay.body), jsonDecode(created.body));
+
+    final changedPayload = Map<String, Object?>.from(payload)
+      ..['notes'] = 'Changed payload must conflict';
+    final changed = await backend.handle(
+      _correctionRequest(key, changedPayload),
+    );
+    expect(changed.statusCode, 409);
+
+    final newCorrection = await backend.handle(
+      _correctionRequest(newKey, {
+        ...payload,
+        'supersedes_correction_id': 801,
+        'notes': 'New archived correction must fail',
+      }),
+    );
+    expect(newCorrection.statusCode, 409);
+    expect(backend.corrections, hasLength(1));
+    expect(backend.authorizations, everyElement('Bearer fixture-token'));
+  });
 }
 
 Future<void> _createCorrection(
@@ -412,7 +466,6 @@ class _LifecycleBackend {
     if (path == '/api/v1/crops/31/observations/71/corrections' &&
         request.method == 'POST') {
       correctionPosts += 1;
-      if (archived) return _json({'detail': 'archived'}, status: 409);
       final key = request.headers['idempotency-key'];
       if (key == null || !RegExp(_uuidPattern).hasMatch(key)) {
         return _json({'detail': 'invalid idempotency key'}, status: 422);
@@ -433,6 +486,7 @@ class _LifecycleBackend {
             ? _json(replay, status: 201)
             : _json({'detail': 'idempotency conflict'}, status: 409);
       }
+      if (archived) return _json({'detail': 'archived'}, status: 409);
       if (injectConcurrentCorrection) {
         injectConcurrentCorrection = false;
         final predecessor = corrections.isEmpty ? null : corrections.last['id'];
@@ -538,6 +592,24 @@ class _LifecycleBackend {
 
 Map<String, Object?> _body(http.Request request) =>
     (jsonDecode(request.body) as Map<String, dynamic>).cast<String, Object?>();
+
+http.Request _fixtureRequest(
+  String method,
+  String path, {
+  Map<String, Object?>? body,
+}) => http.Request(method, Uri.parse('http://fixture.test$path'))
+  ..headers['authorization'] = 'Bearer fixture-token'
+  ..headers['content-type'] = 'application/json'
+  ..body = jsonEncode(body ?? const <String, Object?>{});
+
+http.Request _correctionRequest(
+  String idempotencyKey,
+  Map<String, Object?> body,
+) => _fixtureRequest(
+  'POST',
+  '/api/v1/crops/31/observations/71/corrections',
+  body: body,
+)..headers['idempotency-key'] = idempotencyKey;
 
 http.Response _json(Object body, {int status = 200}) => http.Response.bytes(
   utf8.encode(jsonEncode(body)),
