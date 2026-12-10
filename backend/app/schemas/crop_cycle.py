@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime
 from typing import Literal
 
@@ -6,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, m
 
 CropStatus = Literal["planned", "active", "harvested", "cancelled"]
 NOTES_MAX_LENGTH = 10_000
+ASCII_CALENDAR_DATE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 class CropCycleFields(BaseModel):
@@ -22,12 +24,15 @@ class CropCycleFields(BaseModel):
     @field_validator("planting_date", "expected_harvest_date", mode="before")
     @classmethod
     def accept_iso_calendar_dates_only(cls, value):
-        # Pydantic otherwise accepts a datetime string for a date field.
+        # Pydantic and date.fromisoformat otherwise accept alternate ISO forms.
         if value is None:
             return None
         if isinstance(value, date) and not isinstance(value, datetime):
             return value
-        if not isinstance(value, str) or len(value) != 10:
+        if (
+            not isinstance(value, str)
+            or ASCII_CALENDAR_DATE_PATTERN.fullmatch(value) is None
+        ):
             raise ValueError("Date must use the YYYY-MM-DD format.")
         try:
             return date.fromisoformat(value)
