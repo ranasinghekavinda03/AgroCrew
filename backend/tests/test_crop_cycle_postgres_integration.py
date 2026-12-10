@@ -278,6 +278,7 @@ def _assert_postgres_schema() -> None:
         "ck_crop_cycles_harvest_not_before_planting",
         "ck_crop_cycles_plant_count_positive",
         "ck_crop_cycles_status_valid",
+        "ck_crop_cycles_version_positive",
     } == {
         constraint["name"]
         for constraint in inspector.get_check_constraints("crop_cycles")
