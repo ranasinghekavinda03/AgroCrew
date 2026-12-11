@@ -114,6 +114,8 @@ class _HomeScreenState extends State<HomeScreen> {
                             color: colors.onSurfaceVariant,
                           ),
                         ),
+                        const SizedBox(height: 24),
+                        const _FeatureHighlights(),
                         if (widget.session?.message case final message?) ...[
                           const SizedBox(height: 20),
                           Semantics(
@@ -191,6 +193,60 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+class _FeatureHighlights extends StatelessWidget {
+  const _FeatureHighlights();
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: 'AgroCrew features',
+      child: Wrap(
+        key: const Key('home-feature-highlights'),
+        spacing: 10,
+        runSpacing: 10,
+        children: const [
+          _FeatureChip(
+            icon: Icons.monitor_heart_outlined,
+            label: 'Crop monitoring',
+          ),
+          _FeatureChip(icon: Icons.agriculture_outlined, label: 'Farm records'),
+          _FeatureChip(icon: Icons.history_rounded, label: 'Lifecycle history'),
+        ],
+      ),
+    );
+  }
+}
+
+class _FeatureChip extends StatelessWidget {
+  const _FeatureChip({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 18, color: colors.primary),
+            const SizedBox(width: 8),
+            Text(label, style: Theme.of(context).textTheme.labelLarge),
+          ],
         ),
       ),
     );

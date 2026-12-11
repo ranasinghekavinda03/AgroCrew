@@ -24,6 +24,10 @@ void main() {
 
     expect(find.text('AgroCrew'), findsNWidgets(2));
     expect(find.text('Multi-Agent Smart Farming Assistant'), findsOneWidget);
+    expect(find.byKey(const Key('home-feature-highlights')), findsOneWidget);
+    expect(find.text('Crop monitoring'), findsOneWidget);
+    expect(find.text('Farm records'), findsOneWidget);
+    expect(find.text('Lifecycle history'), findsOneWidget);
     expect(find.text('Backend Connection'), findsOneWidget);
     expect(find.text('Backend Connected'), findsOneWidget);
     expect(find.text('Service: agrocrew-api'), findsOneWidget);
