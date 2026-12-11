@@ -173,6 +173,8 @@ class _LoginScreenState extends State<LoginScreen> {
                           color: colors.onSurfaceVariant,
                         ),
                       ),
+                      const SizedBox(height: 20),
+                      const _SecureSignInNotice(),
                       const SizedBox(height: 32),
                       TextFormField(
                         key: const Key('login-email-field'),
@@ -271,6 +273,54 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SecureSignInNotice extends StatelessWidget {
+  const _SecureSignInNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Semantics(
+      label: 'Protected sign-in information',
+      child: Container(
+        key: const Key('login-security-notice'),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: colors.secondaryContainer.withValues(alpha: 0.55),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.shield_outlined, color: colors.primary),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Protected sign-in',
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: colors.onSecondaryContainer,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    'AgroCrew never displays your password after sign-in.',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colors.onSecondaryContainer,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

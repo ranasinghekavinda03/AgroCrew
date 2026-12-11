@@ -16,6 +16,12 @@ void main() {
     await _pumpLogin(tester, _serviceWith((_) async => _loginResponse()));
 
     expect(find.text('Welcome Back'), findsOneWidget);
+    expect(find.byKey(const Key('login-security-notice')), findsOneWidget);
+    expect(find.text('Protected sign-in'), findsOneWidget);
+    expect(
+      find.text('AgroCrew never displays your password after sign-in.'),
+      findsOneWidget,
+    );
     expect(
       find.text('Log in to continue your smart farming journey.'),
       findsOneWidget,
@@ -182,7 +188,9 @@ void main() {
 
   testWidgets('login can navigate to registration', (tester) async {
     await _pumpLogin(tester, _serviceWith((_) async => _loginResponse()));
-    await tester.tap(find.byKey(const Key('login-create-account')));
+    final createAccount = find.byKey(const Key('login-create-account'));
+    await tester.ensureVisible(createAccount);
+    await tester.tap(createAccount);
     await tester.pumpAndSettle();
     expect(
       find.text('Start your smart farming journey with AgroCrew.'),
