@@ -194,11 +194,32 @@ class _AuthenticatedProfileScreenState
                               style: theme.textTheme.headlineSmall,
                             ),
                             const SizedBox(height: 20),
-                            Text('Hello, ${profile.name}'),
-                            const SizedBox(height: 8),
-                            Text('Email: ${profile.email}'),
-                            const SizedBox(height: 8),
-                            const Text('Status: Authenticated'),
+                            Container(
+                              key: const Key('profile-details'),
+                              padding: const EdgeInsets.all(16),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.surfaceContainerLow,
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              child: Column(
+                                children: [
+                                  _ProfileDetailRow(
+                                    icon: Icons.person_outline_rounded,
+                                    text: 'Hello, ${profile.name}',
+                                  ),
+                                  const SizedBox(height: 12),
+                                  _ProfileDetailRow(
+                                    icon: Icons.email_outlined,
+                                    text: 'Email: ${profile.email}',
+                                  ),
+                                  const SizedBox(height: 12),
+                                  const _ProfileDetailRow(
+                                    icon: Icons.lock_outline_rounded,
+                                    text: 'Status: Authenticated',
+                                  ),
+                                ],
+                              ),
+                            ),
                             const SizedBox(height: 20),
                             Text(
                               'On Android, this verified session can be securely restored and refreshed. Web sessions end on reload.',
@@ -207,6 +228,23 @@ class _AuthenticatedProfileScreenState
                               ),
                             ),
                             const SizedBox(height: 24),
+                            const Divider(),
+                            const SizedBox(height: 16),
+                            Text(
+                              'Manage your farm',
+                              key: const Key('profile-actions-heading'),
+                              style: theme.textTheme.titleLarge?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Open your records or continue tracking crop activity.',
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 18),
                             FilledButton.icon(
                               key: const Key('my-farms-button'),
                               onPressed: _isLoggingOut
@@ -298,6 +336,25 @@ class _AuthenticatedProfileScreenState
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ProfileDetailRow extends StatelessWidget {
+  const _ProfileDetailRow({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Row(
+      children: [
+        Icon(icon, size: 20, color: theme.colorScheme.primary),
+        const SizedBox(width: 12),
+        Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
+      ],
     );
   }
 }

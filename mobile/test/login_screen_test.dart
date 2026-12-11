@@ -146,6 +146,8 @@ void main() {
     expect(find.text('Hello, Real Farmer'), findsOneWidget);
     expect(find.text('Email: real.farmer@example.com'), findsOneWidget);
     expect(find.text('Status: Authenticated'), findsOneWidget);
+    expect(find.byKey(const Key('profile-details')), findsOneWidget);
+    expect(find.text('Manage your farm'), findsOneWidget);
     expect(find.textContaining('signed.jwt.value'), findsNothing);
     expect(find.textContaining('opaque-refresh-value'), findsNothing);
   });

@@ -20,8 +20,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('logout-button')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('logout-button')));
-    await tester.pumpAndSettle();
+    await _openLogoutDialog(tester);
     expect(find.text('Log out of AgroCrew?'), findsOneWidget);
     await tester.tap(find.byKey(const Key('logout-cancel')));
     await tester.pumpAndSettle();
@@ -37,8 +36,7 @@ void main() {
     await tester.pumpWidget(harness.app());
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('logout-button')));
-    await tester.pumpAndSettle();
+    await _openLogoutDialog(tester);
     await tester.tap(find.byKey(const Key('logout-confirm')));
     await tester.pumpAndSettle();
 
@@ -58,8 +56,7 @@ void main() {
     await tester.pumpWidget(harness.app());
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('logout-button')));
-    await tester.pumpAndSettle();
+    await _openLogoutDialog(tester);
     await tester.tap(find.byKey(const Key('logout-confirm')));
     await tester.pumpAndSettle();
 
@@ -92,8 +89,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('authenticated-profile')), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('logout-button')));
-    await tester.pumpAndSettle();
+    await _openLogoutDialog(tester);
     await tester.tap(find.byKey(const Key('logout-confirm')));
     await tester.pumpAndSettle();
 
@@ -103,6 +99,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('authenticated-profile')), findsNothing);
   });
+}
+
+Future<void> _openLogoutDialog(WidgetTester tester) async {
+  final logoutButton = find.byKey(const Key('logout-button'));
+  await tester.ensureVisible(logoutButton);
+  await tester.tap(logoutButton);
+  await tester.pumpAndSettle();
 }
 
 class _Harness {
